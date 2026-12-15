@@ -1,0 +1,20 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# GN args of release builds, which `catch_up.py` writes to `out/release`.
+
+target_os = "android"
+# Google Play requires 64-bit code, and every device that runs Gemma 4 has it.
+target_cpu = "arm64"
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+# Line tables, enough to symbolize crash stacks from the unstripped libraries
+# in `out/release/lib.unstripped`, which `catch_up.py` keeps per version. The
+# bundle ships stripped libraries.
+symbol_level = 1
+use_remoteexec = true
+
+chrome_public_manifest_package = "com.tomayac.chromium.builtinaibrowser"
+# The app's name and icon. `catch_up.py` adds `built_in_ai_version_code`.
+built_in_ai_branding = true

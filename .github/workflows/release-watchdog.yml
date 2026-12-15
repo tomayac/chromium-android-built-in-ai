@@ -1,0 +1,52 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Checks that the weekly release on the Cloudtop went out, and opens an issue
+# with the command to run by hand when it didn't: the Cloudtop may have been
+# stopped. The Cloudtop's weekly run also calls this when it fails, so that the
+# issue comes from this workflow, which GitHub emails the owner about. Runs
+# started by hand report what they find and open nothing, unless they open a
+# test reminder.
+
+name: Release watchdog
+
+on:
+  schedule:
+    # Tuesdays, the morning after the Cloudtop's Monday run.
+    - cron: '0 7 * * 2'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Open a test reminder, to check that it gets noticed
+        type: boolean
+        default: false
+      title:
+        description: The title of a failure issue (from the Cloudtop's run)
+        type: string
+        default: ''
+      body:
+        description: The body of a failure issue (from the Cloudtop's run)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULED:
+            ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
+          TEST: ${{ inputs.test && '--test' || '' }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+        run: |
+          python3 android-tools/release_watchdog.py $SCHEDULED $TEST \
+              --title "$TITLE" --body "$BODY"

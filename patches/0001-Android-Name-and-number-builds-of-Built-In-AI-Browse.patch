@@ -1,0 +1,352 @@
+From 287928d698db2e7805c9504a6002aad5d24381d0 Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Thu, 10 Dec 2026 11:57:00 +0000
+Subject: [PATCH 1/6] [Android] Name and number builds of Built-In AI Browser
+
+Adds two GN args for builds of Chromium that serve the built-in AI APIs
+with on-device models and ship on Google Play:
+
+- built_in_ai_branding names the app "Built-In AI" on the launcher and
+  gives it its own icon, as vector drawables, in place of Chromium's.
+- built_in_ai_version_code replaces the version code that Chromium
+  derives from //chrome/VERSION, since Play needs a higher one for every
+  upload, also for a rebuild of the same Chrome version.
+---
+ chrome/android/BUILD.gn                       | 52 +++++++-----
+ chrome/android/built_in_ai.gni                | 15 ++++
+ .../drawable/built_in_ai_app_icon.xml         | 80 +++++++++++++++++++
+ .../drawable/themed_app_icon.xml              | 45 +++++++++++
+ .../mipmap-anydpi/app_icon.xml                | 10 +++
+ .../mipmap-anydpi/layered_app_icon.xml        | 12 +++
+ .../layered_app_icon_background.xml           | 12 +++
+ .../values/channel_constants.xml              | 15 ++++
+ chrome/version.gni                            |  5 ++
+ 9 files changed, 226 insertions(+), 20 deletions(-)
+ create mode 100644 chrome/android/built_in_ai.gni
+ create mode 100644 chrome/android/java/res_built_in_ai/drawable/built_in_ai_app_icon.xml
+ create mode 100644 chrome/android/java/res_built_in_ai/drawable/themed_app_icon.xml
+ create mode 100644 chrome/android/java/res_built_in_ai/mipmap-anydpi/app_icon.xml
+ create mode 100644 chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon.xml
+ create mode 100644 chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon_background.xml
+ create mode 100644 chrome/android/java/res_built_in_ai/values/channel_constants.xml
+
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 33a1301e53294..1a8442e29d191 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -6,6 +6,7 @@ import("//build/config/android/config.gni")
+ import("//build/config/cronet/config.gni")
+ import("//build/toolchain/gcc_toolchain.gni")
+ 
++import("//chrome/android/built_in_ai.gni")
+ import("//chrome/android/chrome_common_shared_library.gni")
+ import("//chrome/android/modules/chrome_feature_module_tmpl.gni")
+ import("//components/supervised_user/buildflags.gni")
+@@ -1829,26 +1830,37 @@ if (_is_default_toolchain) {
+   # Overrides icon / name defined in chrome_base_module_resources.
+   android_resources("chrome_public_apk_base_module_resources") {
+     resource_overlay = true
+-    sources = [
+-      "java/res_chromium_base/drawable/themed_app_icon.xml",
+-      "java/res_chromium_base/mipmap-hdpi/app_icon.png",
+-      "java/res_chromium_base/mipmap-hdpi/layered_app_icon.png",
+-      "java/res_chromium_base/mipmap-hdpi/layered_app_icon_background.png",
+-      "java/res_chromium_base/mipmap-mdpi/app_icon.png",
+-      "java/res_chromium_base/mipmap-mdpi/layered_app_icon.png",
+-      "java/res_chromium_base/mipmap-mdpi/layered_app_icon_background.png",
+-      "java/res_chromium_base/mipmap-nodpi/layered_app_icon_foreground.xml",
+-      "java/res_chromium_base/mipmap-xhdpi/app_icon.png",
+-      "java/res_chromium_base/mipmap-xhdpi/layered_app_icon.png",
+-      "java/res_chromium_base/mipmap-xhdpi/layered_app_icon_background.png",
+-      "java/res_chromium_base/mipmap-xxhdpi/app_icon.png",
+-      "java/res_chromium_base/mipmap-xxhdpi/layered_app_icon.png",
+-      "java/res_chromium_base/mipmap-xxhdpi/layered_app_icon_background.png",
+-      "java/res_chromium_base/mipmap-xxxhdpi/app_icon.png",
+-      "java/res_chromium_base/mipmap-xxxhdpi/layered_app_icon.png",
+-      "java/res_chromium_base/mipmap-xxxhdpi/layered_app_icon_background.png",
+-      "java/res_chromium_base/values/channel_constants.xml",
+-    ]
++    if (built_in_ai_branding) {
++      sources = [
++        "java/res_built_in_ai/drawable/built_in_ai_app_icon.xml",
++        "java/res_built_in_ai/drawable/themed_app_icon.xml",
++        "java/res_built_in_ai/mipmap-anydpi/app_icon.xml",
++        "java/res_built_in_ai/mipmap-anydpi/layered_app_icon.xml",
++        "java/res_built_in_ai/mipmap-anydpi/layered_app_icon_background.xml",
++        "java/res_built_in_ai/values/channel_constants.xml",
++      ]
++    } else {
++      sources = [
++        "java/res_chromium_base/drawable/themed_app_icon.xml",
++        "java/res_chromium_base/mipmap-hdpi/app_icon.png",
++        "java/res_chromium_base/mipmap-hdpi/layered_app_icon.png",
++        "java/res_chromium_base/mipmap-hdpi/layered_app_icon_background.png",
++        "java/res_chromium_base/mipmap-mdpi/app_icon.png",
++        "java/res_chromium_base/mipmap-mdpi/layered_app_icon.png",
++        "java/res_chromium_base/mipmap-mdpi/layered_app_icon_background.png",
++        "java/res_chromium_base/mipmap-nodpi/layered_app_icon_foreground.xml",
++        "java/res_chromium_base/mipmap-xhdpi/app_icon.png",
++        "java/res_chromium_base/mipmap-xhdpi/layered_app_icon.png",
++        "java/res_chromium_base/mipmap-xhdpi/layered_app_icon_background.png",
++        "java/res_chromium_base/mipmap-xxhdpi/app_icon.png",
++        "java/res_chromium_base/mipmap-xxhdpi/layered_app_icon.png",
++        "java/res_chromium_base/mipmap-xxhdpi/layered_app_icon_background.png",
++        "java/res_chromium_base/mipmap-xxxhdpi/app_icon.png",
++        "java/res_chromium_base/mipmap-xxxhdpi/layered_app_icon.png",
++        "java/res_chromium_base/mipmap-xxxhdpi/layered_app_icon_background.png",
++        "java/res_chromium_base/values/channel_constants.xml",
++      ]
++    }
+ 
+     # Dep needed to ensure override works properly.
+     deps = [ ":chrome_base_module_resources" ]
+diff --git a/chrome/android/built_in_ai.gni b/chrome/android/built_in_ai.gni
+new file mode 100644
+index 0000000000000..dc2731bb95eb0
+--- /dev/null
++++ b/chrome/android/built_in_ai.gni
+@@ -0,0 +1,15 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++declare_args() {
++  # Builds Chromium as "Built-In AI Browser", with its own name and icon in
++  # place of Chromium's.
++  built_in_ai_branding = false
++
++  # The version code of the app, in place of the one Chromium derives from
++  # //chrome/VERSION. Google Play needs a higher one for every upload, also for
++  # a rebuild of the same Chrome version. The release scripts set it to
++  # (BUILD * 1000 + PATCH) * 100 + respin.
++  built_in_ai_version_code = ""
++}
+diff --git a/chrome/android/java/res_built_in_ai/drawable/built_in_ai_app_icon.xml b/chrome/android/java/res_built_in_ai/drawable/built_in_ai_app_icon.xml
+new file mode 100644
+index 0000000000000..78fa35d136c93
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/drawable/built_in_ai_app_icon.xml
+@@ -0,0 +1,80 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<!-- The app icon: a browser globe with an AI sparkle on a blue to violet
++     gradient. Full bleed, with the globe inside the safe zone of an adaptive
++     icon. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:aapt="http://schemas.android.com/aapt"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="1024"
++    android:viewportHeight="1024">
++    <path android:pathData="M0,0h1024v1024h-1024z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="linear"
++                android:startX="0"
++                android:startY="0"
++                android:endX="1024"
++                android:endY="1024">
++                <item android:offset="0" android:color="#FF2F6BFF"/>
++                <item android:offset="0.55" android:color="#FF5B4CF0"/>
++                <item android:offset="1" android:color="#FF9B3FE0"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <path android:pathData="M0,0h1024v1024h-1024z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="radial"
++                android:centerX="512"
++                android:centerY="389"
++                android:gradientRadius="512">
++                <item android:offset="0" android:color="#38FFFFFF"/>
++                <item android:offset="1" android:color="#00FFFFFF"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <group
++        android:scaleX="0.85"
++        android:scaleY="0.85"
++        android:translateX="18"
++        android:translateY="205">
++        <path
++            android:pathData="M280,400a232,232 0,1 1,464,0a232,232 0,1 1,-464,0Z"
++            android:strokeColor="#FFFFFFFF"
++            android:strokeWidth="26"
++            android:strokeLineCap="round"/>
++        <group>
++            <clip-path
++                android:pathData="M280,400a232,232 0,1 1,464,0a232,232 0,1 1,-464,0Z"/>
++            <path
++                android:pathData="M408,400a104,232 0,1 1,208,0a104,232 0,1 1,-208,0Z M512,168L512,632 M280,400L744,400 M300,290Q512,340 724,290 M300,510Q512,460 724,510"
++                android:strokeColor="#FFFFFFFF"
++                android:strokeWidth="26"
++                android:strokeLineCap="round"/>
++        </group>
++        <group
++            android:translateX="728"
++            android:translateY="196">
++            <!-- A ring of the background color under the sparkle, which sets
++                 it off the globe. -->
++            <path
++                android:pathData="M0,-118C14,-40 40,-14 118,0C40,14 14,40 0,118C-14,40 -40,14 -118,0C-40,-14 -14,-40 0,-118Z"
++                android:strokeColor="#FF4F55F2"
++                android:strokeWidth="22"
++                android:strokeLineJoin="round"/>
++            <path
++                android:pathData="M0,-118C14,-40 40,-14 118,0C40,14 14,40 0,118C-14,40 -40,14 -118,0C-40,-14 -14,-40 0,-118Z"
++                android:fillColor="#FFFFFFFF"/>
++            <path
++                android:pathData="M128,-96C133,-70 142,-61 168,-56C142,-51 133,-42 128,-16C123,-42 114,-51 88,-56C114,-61 123,-70 128,-96Z"
++                android:fillColor="#FFFFFFFF"/>
++        </group>
++    </group>
++</vector>
+diff --git a/chrome/android/java/res_built_in_ai/drawable/themed_app_icon.xml b/chrome/android/java/res_built_in_ai/drawable/themed_app_icon.xml
+new file mode 100644
+index 0000000000000..11dfeca50b1df
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/drawable/themed_app_icon.xml
+@@ -0,0 +1,45 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<!-- The monochrome layer of the launcher icon, for themed icons: the globe and
++     the sparkle of `built_in_ai_app_icon`, at 40% of the icon's width. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="1024"
++    android:viewportHeight="1024">
++    <group
++        android:scaleX="0.65"
++        android:scaleY="0.65"
++        android:translateX="134"
++        android:translateY="277">
++        <path
++            android:pathData="M280,400a232,232 0,1 1,464,0a232,232 0,1 1,-464,0Z"
++            android:strokeColor="#FF000000"
++            android:strokeWidth="30"
++            android:strokeLineCap="round"/>
++        <group>
++            <clip-path
++                android:pathData="M280,400a232,232 0,1 1,464,0a232,232 0,1 1,-464,0Z"/>
++            <path
++                android:pathData="M408,400a104,232 0,1 1,208,0a104,232 0,1 1,-208,0Z M512,168L512,632 M280,400L744,400 M300,290Q512,340 724,290 M300,510Q512,460 724,510"
++                android:strokeColor="#FF000000"
++                android:strokeWidth="30"
++                android:strokeLineCap="round"/>
++        </group>
++        <group
++            android:translateX="728"
++            android:translateY="196">
++            <path
++                android:pathData="M0,-118C14,-40 40,-14 118,0C40,14 14,40 0,118C-14,40 -40,14 -118,0C-40,-14 -14,-40 0,-118Z"
++                android:fillColor="#FF000000"/>
++            <path
++                android:pathData="M128,-96C133,-70 142,-61 168,-56C142,-51 133,-42 128,-16C123,-42 114,-51 88,-56C114,-61 123,-70 128,-96Z"
++                android:fillColor="#FF000000"/>
++        </group>
++    </group>
++</vector>
+diff --git a/chrome/android/java/res_built_in_ai/mipmap-anydpi/app_icon.xml b/chrome/android/java/res_built_in_ai/mipmap-anydpi/app_icon.xml
+new file mode 100644
+index 0000000000000..368948e86b6d0
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/mipmap-anydpi/app_icon.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:drawable="@drawable/built_in_ai_app_icon"/>
++</layer-list>
+diff --git a/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon.xml b/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon.xml
+new file mode 100644
+index 0000000000000..cc976ca2aba6c
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon.xml
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<!-- The foreground of `ic_launcher`, which is full bleed, so the white
++     background behind it never shows. -->
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:drawable="@drawable/built_in_ai_app_icon"/>
++</layer-list>
+diff --git a/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon_background.xml b/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon_background.xml
+new file mode 100644
+index 0000000000000..dfd4bd5c41ec6
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/mipmap-anydpi/layered_app_icon_background.xml
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<!-- The background of `ic_launcher_round`, whose foreground is transparent, so
++     it carries the whole icon. -->
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:drawable="@drawable/built_in_ai_app_icon"/>
++</layer-list>
+diff --git a/chrome/android/java/res_built_in_ai/values/channel_constants.xml b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+new file mode 100644
+index 0000000000000..fb26b29ca25c4
+--- /dev/null
++++ b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<resources xmlns:android="http://schemas.android.com/apk/res/android">
++    <!-- The application name displayed to the user. The full name, "Built-In
++         AI Browser", is too long for a launcher label. -->
++    <string name="app_name" translatable="false">Built-In AI</string>
++    <string name="bookmark_widget_title" translatable="false">Built-In AI bookmarks</string>
++    <string name="search_widget_title" translatable="false">Built-In AI search</string>
++    <string name="quick_action_search_widget_title" translatable="false">Built-In AI quick action search</string>
++</resources>
+diff --git a/chrome/version.gni b/chrome/version.gni
+index f84460cf10a99..6f76f11d17f40 100644
+--- a/chrome/version.gni
++++ b/chrome/version.gni
+@@ -377,6 +377,11 @@ if (is_android) {
+     chrome_version_code = chrome_high_version_code
+   }
+ 
++  import("//chrome/android/built_in_ai.gni")
++  if (built_in_ai_version_code != "") {
++    chrome_version_code = built_in_ai_version_code
++  }
++
+   # Lookup tables for version codes.
+   # For the list of configurations that exist, see:
+   #     https://chromium.googlesource.com/chromium/src/+/main/docs/android_native_libraries.md#build-variants-eg_monochrome_64_32_apk
+-- 
+2.56.1.987.g2ec0ab4260-goog
+

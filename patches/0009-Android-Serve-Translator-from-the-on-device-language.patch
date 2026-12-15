@@ -1,0 +1,539 @@
+From 2da6c157c286a42428db605c10ef6b3c83c6aa57 Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Tue, 15 Dec 2026 11:38:14 +0000
+Subject: [PATCH 9/9] [Android] Serve Translator from the on-device language
+ model
+
+Chrome's on-device translation runs TranslateKit, a library that only
+Google's component servers deliver and that has no Android build, so
+enable_on_device_translation stays off on Android.
+
+AITranslationManagerAndroid serves blink::mojom::TranslationManager in
+its place. Each translator primes a language model session from
+AIManager with the Translator polyfill's system prompt and examples, and
+forks it for every translation, so translations never see each other.
+Availability follows the language model's. TranslationAPI is now stable
+on Android.
+---
+ chrome/browser/ai/BUILD.gn                    |   6 +
+ .../ai/ai_translation_manager_android.cc      | 332 ++++++++++++++++++
+ .../ai/ai_translation_manager_android.h       |  76 ++++
+ .../browser/chrome_content_browser_client.cc  |  13 +
+ .../browser/chrome_content_browser_client.h   |   4 +-
+ .../platform/runtime_enabled_features.json5   |   1 +
+ 6 files changed, 430 insertions(+), 2 deletions(-)
+ create mode 100644 chrome/browser/ai/ai_translation_manager_android.cc
+ create mode 100644 chrome/browser/ai/ai_translation_manager_android.h
+
+diff --git a/chrome/browser/ai/BUILD.gn b/chrome/browser/ai/BUILD.gn
+index a25393c93f4cb..ce0f15819ac38 100644
+--- a/chrome/browser/ai/BUILD.gn
++++ b/chrome/browser/ai/BUILD.gn
+@@ -38,6 +38,9 @@ source_set("ai") {
+     "ai_writer.h",
+     "semantic_embedder_spaces.h",
+   ]
++  if (is_android) {
++    sources += [ "ai_translation_manager_android.h" ]
++  }
+   if (!is_android) {
+     sources += [
+       "ai_embedding_gemma_v1_decision_model.h",
+@@ -90,6 +93,9 @@ source_set("impl") {
+     "ai_writer.cc",
+     "semantic_embedder_spaces.cc",
+   ]
++  if (is_android) {
++    sources += [ "ai_translation_manager_android.cc" ]
++  }
+   if (!is_android) {
+     sources += [
+       "ai_embedding_gemma_v1_decision_model.cc",
+diff --git a/chrome/browser/ai/ai_translation_manager_android.cc b/chrome/browser/ai/ai_translation_manager_android.cc
+new file mode 100644
+index 0000000000000..35eef5f543321
+--- /dev/null
++++ b/chrome/browser/ai/ai_translation_manager_android.cc
+@@ -0,0 +1,332 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ai/ai_translation_manager_android.h"
++
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/strings/strcat.h"
++#include "chrome/browser/ai/ai_manager.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
++#include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom.h"
++
++namespace {
++
++const char kTranslationManagerUserDataKey[] = "ai_translation_manager_android";
++
++using blink::mojom::AILanguageModelPrompt;
++using blink::mojom::AILanguageModelPromptContent;
++using blink::mojom::AILanguageModelPromptPtr;
++using blink::mojom::AILanguageModelPromptRole;
++using blink::mojom::ModelStreamingResponder;
++
++// The Translator polyfill's system prompt and examples.
++constexpr char kSystemPrompt[] =
++    "You are a helpful and accurate translator. Your goal is to translate the "
++    "given text from the source language to the target language. Preserve "
++    "the meaning, tone, and any formatting as much as possible. Do not "
++    "include any explanations or extra text in your response, only the "
++    "translated text itself. If you are unsure of the translation, provide "
++    "the most likely one.";
++
++struct Example {
++  const char* user;
++  const char* assistant;
++};
++
++constexpr Example kExamples[] = {
++    {"SOURCE: en\nTARGET: de\nTEXT: Good morning, how are you?",
++     "Guten Morgen, wie geht es Ihnen?"},
++    {"SOURCE: de\nTARGET: en\nTEXT: Guten Morgen, wie geht's?",
++     "Good morning, how's it going?"},
++    {"SOURCE: en\nTARGET: fr\nTEXT: Bonjour, comment ça va ?",
++     "Bonjour, comment ça va ?"},
++    {"SOURCE: en\nTARGET: ja\nTEXT: Good morning, how are you?",
++     "おはようございます、お元気ですか？"},
++    {"SOURCE: en\nTARGET: zh\nTEXT: Good morning, how are you?",
++     "早上好，你好吗？"},
++    {"SOURCE: ja\nTARGET: en\nTEXT: おはようございます、お元気ですか？",
++     "Good morning, how are you?"},
++};
++
++AILanguageModelPromptPtr TextPrompt(AILanguageModelPromptRole role,
++                                    std::string text) {
++  std::vector<blink::mojom::AILanguageModelPromptContentPtr> content;
++  content.push_back(AILanguageModelPromptContent::NewText(std::move(text)));
++  return AILanguageModelPrompt::New(role, std::move(content),
++                                    /*is_prefix=*/false);
++}
++
++// As the Translator polyfill asks.
++std::string TranslationPrompt(const std::string& source,
++                              const std::string& target,
++                              const std::string& text) {
++  return base::StrCat(
++      {"SOURCE: ", source, "\nTARGET: ", target, "\nTEXT: ", text});
++}
++
++// Receives a language model session that `AIManager` created or a session
++// forked. Runs its callback with an invalid remote on errors.
++class LanguageModelClient
++    : public blink::mojom::AIManagerCreateLanguageModelClient {
++ public:
++  using Callback =
++      base::OnceCallback<void(mojo::PendingRemote<blink::mojom::AILanguageModel> session,
++                              uint64_t input_quota)>;
++
++  static mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
++  Create(Callback callback) {
++    mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
++        remote;
++    mojo::MakeSelfOwnedReceiver(
++        std::make_unique<LanguageModelClient>(std::move(callback)),
++        remote.InitWithNewPipeAndPassReceiver());
++    return remote;
++  }
++
++  explicit LanguageModelClient(Callback callback)
++      : callback_(std::move(callback)) {}
++  ~LanguageModelClient() override { Run({}, 0); }
++
++  // blink::mojom::AIManagerCreateLanguageModelClient:
++  void OnResult(mojo::PendingRemote<blink::mojom::AILanguageModel> session,
++                blink::mojom::AILanguageModelInstanceInfoPtr info) override {
++    Run(std::move(session), info ? info->input_quota : 0);
++  }
++  void OnError(blink::mojom::AIManagerCreateClientError error,
++               blink::mojom::QuotaErrorInfoPtr quota_error_info) override {
++    Run({}, 0);
++  }
++
++ private:
++  void Run(mojo::PendingRemote<blink::mojom::AILanguageModel> session, uint64_t input_quota) {
++    if (callback_) {
++      std::move(callback_).Run(std::move(session), input_quota);
++    }
++  }
++
++  Callback callback_;
++};
++
++// Hands a translation to Blink and then ends the forked session that wrote
++// it. Ending the session drops its remote to this, which deletes this.
++class ForkResponder : public ModelStreamingResponder {
++ public:
++  ForkResponder(mojo::Remote<blink::mojom::AILanguageModel> fork,
++                mojo::PendingRemote<ModelStreamingResponder> responder)
++      : fork_(std::move(fork)), responder_(std::move(responder)) {
++    // The page stopped listening, for example because it aborted.
++    responder_.set_disconnect_handler(
++        base::BindOnce(&ForkResponder::EndSession, base::Unretained(this)));
++  }
++
++  // blink::mojom::ModelStreamingResponder:
++  void OnCompletion(
++      blink::mojom::ModelExecutionContextInfoPtr context_info) override {
++    responder_->OnCompletion(std::move(context_info));
++    EndSession();
++  }
++  void OnError(blink::mojom::ModelStreamingResponseStatus status,
++               blink::mojom::QuotaErrorInfoPtr quota_error_info) override {
++    responder_->OnError(status, std::move(quota_error_info));
++    EndSession();
++  }
++  void OnStreaming(const std::string& text) override {
++    responder_->OnStreaming(text);
++  }
++  void OnStreamingThought(const std::string& text) override {}
++  void OnToolCalls(std::vector<blink::mojom::ToolCallPtr> tool_calls) override {
++  }
++  void OnContextOverflow() override {}
++
++ private:
++  void EndSession() { fork_.reset(); }
++
++  mojo::Remote<blink::mojom::AILanguageModel> fork_;
++  mojo::Remote<ModelStreamingResponder> responder_;
++};
++
++class LanguageModelTranslator : public blink::mojom::Translator {
++ public:
++  LanguageModelTranslator(mojo::PendingRemote<blink::mojom::AILanguageModel> session,
++                          std::string source,
++                          std::string target)
++      : session_(std::move(session)),
++        source_(std::move(source)),
++        target_(std::move(target)) {}
++
++  // blink::mojom::Translator:
++  void Translate(
++      const std::string& input,
++      mojo::PendingRemote<ModelStreamingResponder> responder) override {
++    Run(input, std::move(responder));
++  }
++  void TranslateStreaming(
++      const std::string& input,
++      mojo::PendingRemote<ModelStreamingResponder> responder) override {
++    Run(input, std::move(responder));
++  }
++
++ private:
++  // Forks the primed session, so that translations never see each other.
++  void Run(const std::string& input,
++           mojo::PendingRemote<ModelStreamingResponder> responder) {
++    session_->Fork(LanguageModelClient::Create(base::BindOnce(
++        &LanguageModelTranslator::OnForked, weak_factory_.GetWeakPtr(),
++        TranslationPrompt(source_, target_, input), std::move(responder))));
++  }
++
++  void OnForked(std::string prompt,
++                mojo::PendingRemote<ModelStreamingResponder> responder,
++                mojo::PendingRemote<blink::mojom::AILanguageModel> fork,
++                uint64_t input_quota) {
++    if (!fork) {
++      mojo::Remote<ModelStreamingResponder>(std::move(responder))
++          ->OnError(
++              blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure,
++              /*quota_error_info=*/nullptr);
++      return;
++    }
++    mojo::Remote<blink::mojom::AILanguageModel> session(std::move(fork));
++    std::vector<AILanguageModelPromptPtr> prompts;
++    prompts.push_back(
++        TextPrompt(AILanguageModelPromptRole::kUser, std::move(prompt)));
++    mojo::PendingRemote<ModelStreamingResponder> forwarder;
++    auto forwarder_receiver = forwarder.InitWithNewPipeAndPassReceiver();
++    session->Prompt(std::move(prompts), /*constraint=*/nullptr,
++                    /*thinking_effort=*/std::nullopt, std::move(forwarder));
++    mojo::MakeSelfOwnedReceiver(
++        std::make_unique<ForkResponder>(std::move(session),
++                                        std::move(responder)),
++        std::move(forwarder_receiver));
++  }
++
++  mojo::Remote<blink::mojom::AILanguageModel> session_;
++  const std::string source_;
++  const std::string target_;
++  base::WeakPtrFactory<LanguageModelTranslator> weak_factory_{this};
++};
++
++}  // namespace
++
++AITranslationManagerAndroid::AITranslationManagerAndroid(
++    content::BrowserContext* browser_context)
++    : ai_manager_(std::make_unique<AIManager>(browser_context,
++                                              /*rfh=*/nullptr)) {
++  ai_manager_->AddReceiver(ai_manager_remote_.BindNewPipeAndPassReceiver());
++}
++
++AITranslationManagerAndroid::~AITranslationManagerAndroid() = default;
++
++// static
++void AITranslationManagerAndroid::Bind(
++    content::BrowserContext* browser_context,
++    base::SupportsUserData* context_user_data,
++    mojo::PendingReceiver<blink::mojom::TranslationManager> receiver) {
++  if (!context_user_data->GetUserData(kTranslationManagerUserDataKey)) {
++    context_user_data->SetUserData(
++        kTranslationManagerUserDataKey,
++        std::make_unique<AITranslationManagerAndroid>(browser_context));
++  }
++  auto* manager = static_cast<AITranslationManagerAndroid*>(
++      context_user_data->GetUserData(kTranslationManagerUserDataKey));
++  manager->receivers_.Add(manager, std::move(receiver));
++}
++
++void AITranslationManagerAndroid::CreateTranslator(
++    mojo::PendingRemote<blink::mojom::TranslationManagerCreateTranslatorClient>
++        client,
++    blink::mojom::TranslatorCreateOptionsPtr options) {
++  auto create_options = blink::mojom::AILanguageModelCreateOptions::New();
++  // Translations have one right answer, so take the likeliest tokens.
++  create_options->sampling_params =
++      blink::mojom::AILanguageModelSamplingParams::New(/*top_k=*/1,
++                                                       /*temperature=*/0.0f);
++  create_options->initial_prompts.push_back(
++      TextPrompt(AILanguageModelPromptRole::kSystem, kSystemPrompt));
++  for (const Example& example : kExamples) {
++    create_options->initial_prompts.push_back(
++        TextPrompt(AILanguageModelPromptRole::kUser, example.user));
++    create_options->initial_prompts.push_back(
++        TextPrompt(AILanguageModelPromptRole::kAssistant, example.assistant));
++  }
++  ai_manager_remote_->CreateLanguageModel(
++      LanguageModelClient::Create(base::BindOnce(
++          &AITranslationManagerAndroid::OnLanguageModelCreated,
++          weak_factory_.GetWeakPtr(),
++          mojo::Remote<blink::mojom::TranslationManagerCreateTranslatorClient>(
++              std::move(client)),
++          options->source_lang->code, options->target_lang->code)),
++      std::move(create_options), std::move(options->observer_remote));
++}
++
++void AITranslationManagerAndroid::OnLanguageModelCreated(
++    mojo::Remote<blink::mojom::TranslationManagerCreateTranslatorClient>
++        client,
++    std::string source,
++    std::string target,
++    mojo::PendingRemote<blink::mojom::AILanguageModel> session,
++    uint64_t input_quota) {
++  if (!session) {
++    client->OnResult(blink::mojom::CreateTranslatorResult::NewError(
++                         blink::mojom::CreateTranslatorError::
++                             kFailedToCreateTranslator),
++                     /*source_lang=*/nullptr, /*target_lang=*/nullptr,
++                     /*input_quota=*/std::nullopt);
++    return;
++  }
++  auto source_lang = blink::mojom::TranslatorLanguageCode::New(source);
++  auto target_lang = blink::mojom::TranslatorLanguageCode::New(target);
++  mojo::PendingRemote<blink::mojom::Translator> translator;
++  translators_.Add(
++      std::make_unique<LanguageModelTranslator>(
++          std::move(session), std::move(source), std::move(target)),
++      translator.InitWithNewPipeAndPassReceiver());
++  client->OnResult(
++      blink::mojom::CreateTranslatorResult::NewTranslator(std::move(translator)),
++      std::move(source_lang), std::move(target_lang), input_quota);
++}
++
++void AITranslationManagerAndroid::TranslationAvailable(
++    blink::mojom::TranslatorLanguageCodePtr source_lang,
++    blink::mojom::TranslatorLanguageCodePtr target_lang,
++    TranslationAvailableCallback callback) {
++  if (source_lang->code.empty() || target_lang->code.empty()) {
++    std::move(callback).Run(
++        blink::mojom::CanCreateTranslatorResult::kNoNotSupportedLanguage);
++    return;
++  }
++  ai_manager_remote_->CanCreateLanguageModel(
++      blink::mojom::AILanguageModelCreateOptions::New(),
++      base::BindOnce(
++          [](TranslationAvailableCallback callback,
++             blink::mojom::ModelAvailabilityCheckResult result) {
++            using blink::mojom::CanCreateTranslatorResult;
++            using blink::mojom::ModelAvailabilityCheckResult;
++            switch (result) {
++              case ModelAvailabilityCheckResult::kAvailable:
++                std::move(callback).Run(CanCreateTranslatorResult::kReadily);
++                return;
++              case ModelAvailabilityCheckResult::kDownloadable:
++              case ModelAvailabilityCheckResult::kDownloading:
++                std::move(callback).Run(
++                    CanCreateTranslatorResult::
++                        kAfterDownloadTranslatorCreationRequired);
++                return;
++              default:
++                std::move(callback).Run(
++                    CanCreateTranslatorResult::kNoUnsupportedDevice);
++                return;
++            }
++          },
++          std::move(callback)));
++}
+diff --git a/chrome/browser/ai/ai_translation_manager_android.h b/chrome/browser/ai/ai_translation_manager_android.h
+new file mode 100644
+index 0000000000000..68282212753bc
+--- /dev/null
++++ b/chrome/browser/ai/ai_translation_manager_android.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_AI_AI_TRANSLATION_MANAGER_ANDROID_H_
++#define CHROME_BROWSER_AI_AI_TRANSLATION_MANAGER_ANDROID_H_
++
++#include <cstdint>
++#include <memory>
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "base/supports_user_data.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "mojo/public/cpp/bindings/unique_receiver_set.h"
++#include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
++#include "third_party/blink/public/mojom/ai/ai_manager.mojom.h"
++#include "third_party/blink/public/mojom/on_device_translation/translation_manager.mojom.h"
++#include "third_party/blink/public/mojom/on_device_translation/translator.mojom.h"
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++class AIManager;
++
++// Serves Blink's `Translator` on Android, where Chrome's TranslateKit library
++// is not available, from the on-device language model behind `AIManager`.
++// Each translator holds a language model session primed with the Translator
++// polyfill's system prompt and examples, and forks it for every translation.
++class AITranslationManagerAndroid : public base::SupportsUserData::Data,
++                                    public blink::mojom::TranslationManager {
++ public:
++  explicit AITranslationManagerAndroid(
++      content::BrowserContext* browser_context);
++  AITranslationManagerAndroid(const AITranslationManagerAndroid&) = delete;
++  AITranslationManagerAndroid& operator=(const AITranslationManagerAndroid&) =
++      delete;
++  ~AITranslationManagerAndroid() override;
++
++  // Binds `receiver` to the manager of `context_user_data`, a document or a
++  // worker, creating it on first use.
++  static void Bind(
++      content::BrowserContext* browser_context,
++      base::SupportsUserData* context_user_data,
++      mojo::PendingReceiver<blink::mojom::TranslationManager> receiver);
++
++  // blink::mojom::TranslationManager:
++  void CreateTranslator(
++      mojo::PendingRemote<
++          blink::mojom::TranslationManagerCreateTranslatorClient> client,
++      blink::mojom::TranslatorCreateOptionsPtr options) override;
++  void TranslationAvailable(
++      blink::mojom::TranslatorLanguageCodePtr source_lang,
++      blink::mojom::TranslatorLanguageCodePtr target_lang,
++      TranslationAvailableCallback callback) override;
++
++ private:
++  void OnLanguageModelCreated(
++      mojo::Remote<blink::mojom::TranslationManagerCreateTranslatorClient>
++          client,
++      std::string source,
++      std::string target,
++      mojo::PendingRemote<blink::mojom::AILanguageModel> session,
++      uint64_t input_quota);
++
++  std::unique_ptr<AIManager> ai_manager_;
++  mojo::Remote<blink::mojom::AIManager> ai_manager_remote_;
++  mojo::ReceiverSet<blink::mojom::TranslationManager> receivers_;
++  mojo::UniqueReceiverSet<blink::mojom::Translator> translators_;
++  base::WeakPtrFactory<AITranslationManagerAndroid> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_AI_AI_TRANSLATION_MANAGER_ANDROID_H_
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 3e90c02af7d76..d927f52271cb3 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -661,6 +661,7 @@
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/device_info.h"
++#include "chrome/browser/ai/ai_translation_manager_android.h"
+ #include "components/crash/content/browser/crash_handler_host_linux.h"
+ #include "components/permissions/android/android_permission_util.h"
+ #include "components/permissions/android/permissions_reprompt_controller_android.h"
+@@ -9911,6 +9912,18 @@ void ChromeContentBrowserClient::BindTranslationManager(
+       host, browser_context, context_user_data, origin,
+       g_browser_process->component_updater(), std::move(receiver));
+ }
++#elif BUILDFLAG(IS_ANDROID)
++void ChromeContentBrowserClient::BindTranslationManager(
++    content::RenderProcessHost* host,
++    content::BrowserContext* browser_context,
++    base::SupportsUserData* context_user_data,
++    const url::Origin& origin,
++    mojo::PendingReceiver<blink::mojom::TranslationManager> receiver) {
++  // Chrome's TranslateKit library has no Android build, so the on-device
++  // language model translates.
++  AITranslationManagerAndroid::Bind(browser_context, context_user_data,
++                                    std::move(receiver));
++}
+ #endif
+ 
+ namespace {
+diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h
+index 0c6a70de8c305..f7fd8df7713a3 100644
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -1190,7 +1190,7 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+       content::RenderFrameHost* rfh,
+       mojo::PendingReceiver<blink::mojom::AIManager> receiver) override;
+ 
+-#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION) || BUILDFLAG(IS_ANDROID)
+   void BindTranslationManager(
+       content::RenderProcessHost* host,
+       content::BrowserContext* browser_context,
+@@ -1198,7 +1198,7 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+       const url::Origin& origin,
+       mojo::PendingReceiver<blink::mojom::TranslationManager> receiver)
+       override;
+-#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION) || BUILDFLAG(IS_ANDROID)
+ 
+   // Binds to an existing or new instance of
+   // `language_detection::ContentLanguageDetectionDriver` which receives the
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 9b33a4ee97843..ef132b7929c9e 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -7523,6 +7523,7 @@
+         "Mac": "stable",
+         "Linux": "stable",
+         "ChromeOS": "stable",
++        "Android": "stable",
+         "default": "",
+       },
+       base_feature_status: "enabled",
+-- 
+2.56.1.987.g2ec0ab4260-goog
+

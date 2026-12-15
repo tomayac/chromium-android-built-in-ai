@@ -1,0 +1,140 @@
+<!doctype html>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Report AI content</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --fg: #1f1f1f;
+        --muted: #5f6368;
+        --accent: #1a73e8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          --bg: #131314;
+          --fg: #e3e3e3;
+          --muted: #9aa0a6;
+          --accent: #8ab4f8;
+        }
+      }
+      :root[data-theme='dark'] {
+        --bg: #131314;
+        --fg: #e3e3e3;
+        --muted: #9aa0a6;
+        --accent: #8ab4f8;
+      }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+        margin: 0;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 1.6rem;
+        line-height: 1.2;
+      }
+      h2 {
+        font-size: 1.15rem;
+        margin-top: 28px;
+      }
+      a {
+        color: var(--accent);
+      }
+      .small {
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        margin-top: 18px;
+      }
+      input,
+      textarea {
+        box-sizing: border-box;
+        width: 100%;
+        margin-top: 6px;
+        padding: 8px;
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--muted);
+        border-radius: 8px;
+      }
+      button {
+        margin-top: 20px;
+        padding: 10px 20px;
+        font: inherit;
+        color: var(--bg);
+        background: var(--accent);
+        border: 0;
+        border-radius: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Report AI content</h1>
+      <p>
+        Tell the developer about offensive or harmful content that the app's
+        on-device AI models generated. Reports go to the developer only.
+      </p>
+      <form id="report">
+        <label for="url">Page</label>
+        <input id="url" name="url" type="url" />
+        <label for="content">The AI content</label>
+        <textarea id="content" name="content" rows="5" required></textarea>
+        <label for="details">What's wrong with it (optional)</label>
+        <textarea id="details" name="details" rows="3"></textarea>
+        <button type="submit">Send report</button>
+      </form>
+      <p id="status" class="small" role="status"></p>
+      <p class="small">See the <a href="../privacy.html">privacy policy</a>.</p>
+    </main>
+    <script>
+      // The Google Form that collects the reports, and its fields.
+      const FORM = 'https://docs.google.com/forms/d/e/FORM_ID/formResponse';
+      const FIELDS = {
+        url: 'entry.URL_FIELD',
+        content: 'entry.CONTENT_FIELD',
+        details: 'entry.DETAILS_FIELD',
+      };
+
+      const form = document.querySelector('#report');
+      const status = document.querySelector('#status');
+      form.url.value = new URLSearchParams(location.search).get('url') ?? '';
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const body = new URLSearchParams();
+        for (const [name, field] of Object.entries(FIELDS)) {
+          body.set(field, form[name].value);
+        }
+        form.querySelector('button').disabled = true;
+        try {
+          // Google Forms sends no CORS headers, so the response is opaque.
+          await fetch(FORM, { method: 'POST', mode: 'no-cors', body });
+          form.hidden = true;
+          status.textContent = 'Thank you. The report is sent.';
+        } catch {
+          form.querySelector('button').disabled = false;
+          status.textContent =
+            'The report could not be sent. Check the connection, and try again.';
+        }
+      });
+    </script>
+  </body>
+</html>

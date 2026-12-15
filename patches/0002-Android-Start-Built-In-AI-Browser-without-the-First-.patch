@@ -1,0 +1,75 @@
+From de197841e3e678d9d4029e7d77090a0d249534c6 Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Thu, 10 Dec 2026 11:57:03 +0000
+Subject: [PATCH 2/6] [Android] Start Built-In AI Browser without the First Run
+ Experience
+
+The First Run Experience offers Google sign-in and says that the app
+sends usage and crash data to Google. Builds without Google's API keys
+can do neither, so builds with built_in_ai_branding skip it, as the
+--disable-fre switch does.
+---
+ .../java/res_built_in_ai/values/channel_constants.xml      | 3 +++
+ .../java/res_chromium_base/values/channel_constants.xml    | 2 ++
+ .../chrome/browser/firstrun/FirstRunFlowSequencer.java     | 7 +++++++
+ 3 files changed, 12 insertions(+)
+
+diff --git a/chrome/android/java/res_built_in_ai/values/channel_constants.xml b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+index fb26b29ca25c4..e09d0a581b76c 100644
+--- a/chrome/android/java/res_built_in_ai/values/channel_constants.xml
++++ b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+@@ -12,4 +12,7 @@ found in the LICENSE file.
+     <string name="bookmark_widget_title" translatable="false">Built-In AI bookmarks</string>
+     <string name="search_widget_title" translatable="false">Built-In AI search</string>
+     <string name="quick_action_search_widget_title" translatable="false">Built-In AI quick action search</string>
++    <!-- The First Run Experience offers Google sign-in and Google's usage
++         reporting, which this app has neither of. -->
++    <bool name="skip_first_run_experience">true</bool>
+ </resources>
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index cc1f2a30cb3c5..80b436c15e328 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -11,4 +11,6 @@ found in the LICENSE file.
+     <string name="bookmark_widget_title" translatable="false">Chromium bookmarks</string>
+     <string name="search_widget_title" translatable="false">Chromium search</string>
+     <string name="quick_action_search_widget_title" translatable="false">Chromium quick action search</string>
++    <!-- Whether the app starts without the First Run Experience. -->
++    <bool name="skip_first_run_experience">false</bool>
+ </resources>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/firstrun/FirstRunFlowSequencer.java b/chrome/android/java/src/org/chromium/chrome/browser/firstrun/FirstRunFlowSequencer.java
+index 5da132aa3749f..5afd0f3cd497a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/firstrun/FirstRunFlowSequencer.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/firstrun/FirstRunFlowSequencer.java
+@@ -17,6 +17,7 @@ import androidx.annotation.VisibleForTesting;
+ import org.chromium.base.ApiCompatibilityUtils;
+ import org.chromium.base.CallbackController;
+ import org.chromium.base.CommandLine;
++import org.chromium.base.ContextUtils;
+ import org.chromium.base.DeviceInfo;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.base.Log;
+@@ -28,6 +29,7 @@ import org.chromium.base.metrics.RecordHistogram;
+ import org.chromium.base.supplier.OneshotSupplier;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.IntentHandler;
+ import org.chromium.chrome.browser.LaunchIntentDispatcher;
+ import org.chromium.chrome.browser.customtabs.AuthTabIntentDataProvider;
+@@ -259,7 +261,12 @@ public abstract class FirstRunFlowSequencer {
+         // Retail demo mode suppresses the FRE, except on desktop devices where the signed-in
+         // experience needs to be showcased. Account visibility controls whether sign-in is
+         // actually available on those devices.
++        // Builds without Google's sign-in and usage reporting, such as Built-In AI Browser,
++        // have no First Run Experience to show.
+         if (CommandLine.getInstance().hasSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
++                || ContextUtils.getApplicationContext()
++                        .getResources()
++                        .getBoolean(R.bool.skip_first_run_experience)
+                 || (DeviceInfo.isRetailDemoMode() && !DeviceInfo.isDesktop())
+                 || ApiCompatibilityUtils.isRunningInUserTestHarness()) {
+             return false;
+-- 
+2.56.1.987.g2ec0ab4260-goog
+

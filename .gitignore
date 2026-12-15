@@ -1,0 +1,8 @@
+.claude/
+node_modules/
+android-tools/play.json
+*.aab
+*.keystore
+*.jks
+android-tools/.secrets/
+__pycache__/

@@ -1,0 +1,25 @@
+{
+  "listings": {
+    "en-US": {
+      "title": "Built-In AI Browser",
+      "shortDescription": "A web browser that gives web pages on-device AI APIs, built from Chromium.",
+      "fullDescription": "Built-In AI Browser is an experimental web browser, built from Chromium, that gives web pages the built-in AI APIs of the web platform, running entirely on your device.\n\nWeb pages can use:\n• the Prompt API (LanguageModel), to talk to a language model,\n• the Summarizer, Writer, Rewriter, and Proofreader APIs, for writing tasks,\n• the Translator and LanguageDetector APIs, and\n• the SemanticEmbedder API, to compare texts by meaning.\n\nThe APIs run on Gemini Nano through Android's AICore where the device has it, and on Gemma 4 elsewhere, which the app downloads from Hugging Face the first time a page asks for it (about 2.6 GB). Prompts never leave the device.\n\nThe browser follows every Chrome Stable release. It has no accounts of its own, no analytics, and no ads.\n\nTry the APIs on the test page: https://tomayac.github.io/chromium-ios-built-in-ai/apis.html\n\nTo report content that the AI models generated, open the menu and choose \"Report AI content\".\n\nBuilt-In AI Browser is a personal project of Thomas Steiner, and not a Google product. Source code: https://github.com/tomayac/chromium-android-built-in-ai"
+    }
+  },
+  "screenshots": {
+    "en-US": {
+      "phoneScreenshots": [
+        "play/phone-1.png",
+        "play/phone-2.png"
+      ]
+    }
+  },
+  "releaseNotes": {
+    "en-US": "Catches up with Chrome {chrome}."
+  },
+  "review": {
+    "appAccess": "All functionality is available without special access. No account is needed.",
+    "notes": "An experimental web browser, built from Chromium, that gives web pages on-device AI APIs. To try them, open https://tomayac.github.io/chromium-ios-built-in-ai/apis.html in the app. On devices without AICore, the first test downloads a 2.6 GB model from Hugging Face, which takes a few minutes. To report AI content, open the menu and choose \"Report AI content\".",
+    "contactEmail": "you@example.com"
+  }
+}

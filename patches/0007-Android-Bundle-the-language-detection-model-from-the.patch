@@ -1,0 +1,168 @@
+From ba1e245df4bc7b0a68d6919840a3bfcd7cd0feea Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Tue, 15 Dec 2026 11:38:02 +0000
+Subject: [PATCH 7/9] [Android] Bundle the language detection model from the
+ checkout
+
+Blink's LanguageDetector is stable on Android, but its model comes from
+the Optimization Guide, which only downloads models for builds with
+Chrome's API key. Chromium's test copy of the model,
+components/test/data/translate/valid_model.tflite, is the model Chrome
+downloads, byte for byte.
+
+The APK now carries it as an uncompressed asset. The language detection
+model service copies it into the cache dir, since the renderer maps the
+model as a whole file, and uses it until the Optimization Guide delivers
+a model of its own.
+---
+ chrome/android/BUILD.gn                       |  1 +
+ chrome/browser/language_detection/BUILD.gn    | 13 +++
+ ...anguage_detection_model_service_factory.cc | 82 ++++++++++++++++++-
+ 3 files changed, 93 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 1a8442e29d191..7c15b5d596374 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -1869,6 +1869,7 @@ if (_is_default_toolchain) {
+   java_group("chrome_public_non_pak_assets") {
+     deps = [
+       "//chrome/android/webapk/libs/runtime_library:runtime_library_assets",
++      "//chrome/browser/language_detection:language_detection_model_assets",
+     ]
+   }
+ 
+diff --git a/chrome/browser/language_detection/BUILD.gn b/chrome/browser/language_detection/BUILD.gn
+index 839c828e56c33..4ad3af421e990 100644
+--- a/chrome/browser/language_detection/BUILD.gn
++++ b/chrome/browser/language_detection/BUILD.gn
+@@ -20,6 +20,19 @@ source_set("impl") {
+   ]
+ }
+ 
++if (is_android) {
++  import("//build/config/android/rules.gni")
++
++  # Chromium's test copy of the language detection model is the model that
++  # Chrome downloads through the Optimization Guide, which only serves Chrome's
++  # API key. `ExtractBundledModel()` hands it to Blink's LanguageDetector.
++  android_assets("language_detection_model_assets") {
++    renaming_sources = [ "//components/test/data/translate/valid_model.tflite" ]
++    renaming_destinations = [ "language_detection_model.tflite" ]
++    disable_compression = true
++  }
++}
++
+ source_set("browser_tests") {
+   testonly = true
+   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+diff --git a/chrome/browser/language_detection/language_detection_model_service_factory.cc b/chrome/browser/language_detection/language_detection_model_service_factory.cc
+index 20523ac5145e9..3737409a21d8e 100644
+--- a/chrome/browser/language_detection/language_detection_model_service_factory.cc
++++ b/chrome/browser/language_detection/language_detection_model_service_factory.cc
+@@ -9,6 +9,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
++#include "build/build_config.h"
+ #include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_global_state_holder_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_global_state_holder_keyed_service_factory.h"
+@@ -17,6 +18,73 @@
+ #include "components/optimization_guide/core/optimization_guide_features.h"
+ #include "components/translate/core/common/translate_util.h"
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include <optional>
++#include <string>
++
++#include "base/android/apk_assets.h"
++#include "base/base_paths.h"
++#include "base/files/file.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/important_file_writer.h"
++#include "base/files/memory_mapped_file.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/weak_ptr.h"
++#include "base/path_service.h"
++
++namespace {
++
++// The language detection model bundled in the APK, see
++// `language_detection_model_assets`.
++constexpr char kBundledModelAsset[] = "assets/language_detection_model.tflite";
++
++// Copies the bundled model into the cache dir, since the renderer maps the
++// model as a whole file and APK assets have no file of their own. Returns an
++// empty path on failure.
++base::FilePath ExtractBundledModel() {
++  base::MemoryMappedFile::Region region;
++  int fd = base::android::OpenApkAsset(kBundledModelAsset, &region);
++  if (fd < 0) {
++    return base::FilePath();
++  }
++  base::File asset(fd);
++  base::FilePath cache_dir;
++  if (!base::PathService::Get(base::DIR_CACHE, &cache_dir)) {
++    return base::FilePath();
++  }
++  base::FilePath path =
++      cache_dir.AppendASCII("language_detection_model.tflite");
++  std::optional<int64_t> size = base::GetFileSize(path);
++  if (size && static_cast<uint64_t>(*size) == region.size) {
++    return path;
++  }
++  std::string data(region.size, '\0');
++  if (!asset.ReadAndCheck(region.offset, base::as_writable_byte_span(data)) ||
++      !base::ImportantFileWriter::WriteFileAtomically(path, data)) {
++    return base::FilePath();
++  }
++  return path;
++}
++
++void UseBundledModel(base::WeakPtr<Profile> profile, base::FilePath path) {
++  if (!profile || path.empty()) {
++    return;
++  }
++  if (auto* service =
++          LanguageDetectionModelServiceFactory::GetForProfile(profile.get())) {
++    // The Optimization Guide only downloads models for Chrome's API key, so
++    // the bundled model stands in until it delivers one.
++    if (!service->HasModelEverBeenSet()) {
++      service->ReplaceModelFile(path);
++    }
++  }
++}
++
++}  // namespace
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ // static
+ language_detection::LanguageDetectionModelService*
+ LanguageDetectionModelServiceFactory::GetForProfile(Profile* profile) {
+@@ -69,9 +137,17 @@ LanguageDetectionModelServiceFactory::BuildServiceInstanceForBrowserContext(
+     scoped_refptr<base::SequencedTaskRunner> background_task_runner =
+         base::ThreadPool::CreateSequencedTaskRunner(
+             {base::MayBlock(), base::TaskPriority::BEST_EFFORT});
+-    return std::make_unique<language_detection::LanguageDetectionModelService>(
+-        &global_state_service->GetGlobalState().model_provider(),
+-        background_task_runner);
++    auto service =
++        std::make_unique<language_detection::LanguageDetectionModelService>(
++            &global_state_service->GetGlobalState().model_provider(),
++            background_task_runner);
++#if BUILDFLAG(IS_ANDROID)
++    background_task_runner->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&ExtractBundledModel),
++        base::BindOnce(&UseBundledModel,
++                       Profile::FromBrowserContext(context)->GetWeakPtr()));
++#endif  // BUILDFLAG(IS_ANDROID)
++    return service;
+   }
+   return nullptr;
+ }
+-- 
+2.56.1.987.g2ec0ab4260-goog
+

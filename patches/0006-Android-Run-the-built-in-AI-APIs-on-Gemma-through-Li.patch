@@ -1,0 +1,1257 @@
+From 37194a7edfb85403a5fa2b53c7dc77ca91ecd8df Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Fri, 11 Dec 2026 16:27:43 +0000
+Subject: [PATCH 6/6] [Android] Run the built-in AI APIs on Gemma through
+ LiteRT-LM where AICore is not available
+
+Adds a second backend for the on-device model on Android. Where ML Kit
+reports AICore as available, downloadable, or downloading, sessions keep
+running on Gemini Nano. Everywhere else they run on Gemma 4 E2B through
+LiteRT-LM. `--built-in-ai-backend=aicore|gemma` forces one of them.
+
+- `BuiltInAiCoreFactoryImpl` replaces `MlKitAiCoreFactoryImpl` as the
+  `AiCoreFactory` service and picks the backend.
+- `GemmaModel` downloads the model from Hugging Face on first use,
+  resuming and retrying dropped connections, checks its size and
+  SHA-256, and keeps one engine loaded while sessions use it.
+- `GemmaSessionBackendImpl` turns Chromium's token-delimited input into
+  LiteRT-LM conversation turns.
+- `third_party/litert_lm` packages the LiteRT-LM AAR and Gson, and the
+  `libLiteRt.so` that LiteRT-LM's JNI library links against. `fetch.py`
+  downloads them with pinned checksums.
+
+Packaging and loading need care. Chromium only extracts native libraries
+from an AAR, so `chrome_public_apk_tmpl.gni` lists both libraries as
+loadable modules. The `chrome` split's class loader has an empty library
+path, so `GemmaModel` loads both by path before LiteRT-LM asks for them.
+
+Blink checks that the first download progress update is 0, so a
+resumed download reports 0 before its first real update.
+
+One fix in shared code came up along the way: a failed generation used
+to complete the stream, so the page got an empty answer as a success.
+It now closes the pipe with an error, as the desktop backend does.
+---
+ chrome/android/chrome_public_apk_tmpl.gni     |  15 +
+ services/on_device_model/android/BUILD.gn     |   7 +
+ .../backend_model_impl_android_unittest.cc    |   4 +
+ .../android/backend_session_impl_android.cc   |   8 +
+ .../BuiltInAiCoreFactoryImpl.java             | 172 +++++++++
+ .../chromium/on_device_model/GemmaModel.java  | 365 ++++++++++++++++++
+ .../GemmaModelDownloaderBackendImpl.java      |  68 ++++
+ .../GemmaSessionBackendImpl.java              | 227 +++++++++++
+ .../MlKitAiCoreFactoryImpl.java               |   3 +-
+ third_party/litert_lm/.gitignore              |   1 +
+ third_party/litert_lm/BUILD.gn                |  29 ++
+ third_party/litert_lm/README.chromium         |  23 ++
+ third_party/litert_lm/fetch.py                |  91 +++++
+ third_party/litert_lm/litert_lm.info          |  18 +
+ third_party/litert_lm/proguard.flags          |  15 +
+ 15 files changed, 1044 insertions(+), 2 deletions(-)
+ create mode 100644 services/on_device_model/android/java/src/org/chromium/on_device_model/BuiltInAiCoreFactoryImpl.java
+ create mode 100644 services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModel.java
+ create mode 100644 services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModelDownloaderBackendImpl.java
+ create mode 100644 services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaSessionBackendImpl.java
+ create mode 100644 third_party/litert_lm/.gitignore
+ create mode 100644 third_party/litert_lm/BUILD.gn
+ create mode 100644 third_party/litert_lm/README.chromium
+ create mode 100644 third_party/litert_lm/fetch.py
+ create mode 100644 third_party/litert_lm/litert_lm.info
+ create mode 100644 third_party/litert_lm/proguard.flags
+
+diff --git a/chrome/android/chrome_public_apk_tmpl.gni b/chrome/android/chrome_public_apk_tmpl.gni
+index 1f3bd38b356c7..8bcfe4c64f795 100644
+--- a/chrome/android/chrome_public_apk_tmpl.gni
++++ b/chrome/android/chrome_public_apk_tmpl.gni
+@@ -17,6 +17,7 @@ import("//components/optimization_guide/features.gni")
+ import("//content/public/common/features.gni")
+ import("//device/vr/buildflags/buildflags.gni")
+ import("//media/media_options.gni")
++import("//services/on_device_model/on_device_model.gni")
+ import("//third_party/blink/renderer/config.gni")
+ import("channel.gni")
+ 
+@@ -532,6 +533,20 @@ template("chrome_common_apk_or_module_tmpl") {
+         }
+       }
+     }
++
++    # Gemma runs through LiteRT-LM where AICore is not available. LiteRT-LM
++    # ships its JNI library for 64-bit ABIs only, and that library links
++    # against LiteRT's, which `third_party/litert_lm/fetch.py` extracts.
++    if (use_mlkit_for_aicore && _is_bundle && _is_64_bit_browser) {
++      _litert_lm_target = "//third_party/litert_lm:litert_lm_J__unpack_aar"
++      deps += [ _litert_lm_target ]
++      loadable_modules += [
++        get_label_info(_litert_lm_target, "target_out_dir") +
++            "/litert_lm_java/jni/$android_app_abi/liblitertlm_jni.so",
++        "//third_party/litert_lm/android/$android_app_abi/libLiteRt.so",
++      ]
++    }
++
+     library_always_compress = []
+     if (defined(invoker.library_always_compress)) {
+       library_always_compress = invoker.library_always_compress
+diff --git a/services/on_device_model/android/BUILD.gn b/services/on_device_model/android/BUILD.gn
+index 7f543f0c6be45..ff1db81a6f61c 100644
+--- a/services/on_device_model/android/BUILD.gn
++++ b/services/on_device_model/android/BUILD.gn
+@@ -88,6 +88,10 @@ android_library("java") {
+   # builds.
+   if (use_mlkit_for_aicore) {
+     sources += [
++      "java/src/org/chromium/on_device_model/BuiltInAiCoreFactoryImpl.java",
++      "java/src/org/chromium/on_device_model/GemmaModel.java",
++      "java/src/org/chromium/on_device_model/GemmaModelDownloaderBackendImpl.java",
++      "java/src/org/chromium/on_device_model/GemmaSessionBackendImpl.java",
+       "java/src/org/chromium/on_device_model/MlKitAiCoreFactoryImpl.java",
+       "java/src/org/chromium/on_device_model/MlKitAiCoreModelDownloaderBackendImpl.java",
+       "java/src/org/chromium/on_device_model/MlKitAiCoreSessionBackendImpl.java",
+@@ -107,8 +111,11 @@ android_library("java") {
+   # Dependencies of MLKit-based implementations for AICore backend.
+   if (use_mlkit_for_aicore) {
+     deps += [
++      "//net/android:net_java",
+       "//third_party/android_deps:guava_java",
++      "//third_party/android_deps:kotlin_stdlib_java",
+       "//third_party/android_deps:mlkit_java",
++      "//third_party/litert_lm:litert_lm_java",
+     ]
+   }
+ 
+diff --git a/services/on_device_model/android/backend_model_impl_android_unittest.cc b/services/on_device_model/android/backend_model_impl_android_unittest.cc
+index 473f2c2245c1f..b6f177cb2ad51 100644
+--- a/services/on_device_model/android/backend_model_impl_android_unittest.cc
++++ b/services/on_device_model/android/backend_model_impl_android_unittest.cc
+@@ -120,6 +120,8 @@ TEST_F(BackendModelImplAndroidTest, GenerateWithDefaultFactory) {
+                     /*on_complete=*/base::DoNothing());
+   response_holder.WaitForCompletion();
+   EXPECT_TRUE(response_holder.responses().empty());
++  EXPECT_TRUE(response_holder.disconnected());
++  EXPECT_FALSE(response_holder.complete());
+   histogram_tester_.ExpectUniqueSample(
+       "OnDeviceModel.Android.GenerateResult",
+       BackendSessionImplAndroid::GenerateResult::kApiNotAvailable, 1);
+@@ -196,6 +198,8 @@ TEST_F(BackendModelImplAndroidTest, GenerateWithUnknownError) {
+                     /*on_complete=*/base::DoNothing());
+   response_holder.WaitForCompletion();
+   EXPECT_THAT(response_holder.responses(), ElementsAre(""));
++  EXPECT_TRUE(response_holder.disconnected());
++  EXPECT_FALSE(response_holder.complete());
+   histogram_tester_.ExpectUniqueSample(
+       "OnDeviceModel.Android.GenerateResult",
+       BackendSessionImplAndroid::GenerateResult::kUnknownError, 1);
+diff --git a/services/on_device_model/android/backend_session_impl_android.cc b/services/on_device_model/android/backend_session_impl_android.cc
+index d630fd54edba4..d9549c480ebb9 100644
+--- a/services/on_device_model/android/backend_session_impl_android.cc
++++ b/services/on_device_model/android/backend_session_impl_android.cc
+@@ -243,6 +243,14 @@ void BackendSessionImplAndroid::OnCompleteOnSequence(
+                     optimization_guide::GetStringNameForModelExecutionFeature(
+                         feature_)}),
+       generate_result);
++  // A failed generation closes the pipe with an error, as the desktop backend
++  // does. Completing it would hand the caller an empty response as a success.
++  if (generate_result != GenerateResult::kSuccess) {
++    responder_.ResetWithReason(
++        static_cast<uint32_t>(on_device_model::mojom::GenerateError::kUnknown),
++        "Generation failed.");
++    return;
++  }
+   responder_->OnComplete(on_device_model::mojom::ResponseSummary::New());
+   responder_.reset();
+ }
+diff --git a/services/on_device_model/android/java/src/org/chromium/on_device_model/BuiltInAiCoreFactoryImpl.java b/services/on_device_model/android/java/src/org/chromium/on_device_model/BuiltInAiCoreFactoryImpl.java
+new file mode 100644
+index 0000000000000..dd5907a8a883d
+--- /dev/null
++++ b/services/on_device_model/android/java/src/org/chromium/on_device_model/BuiltInAiCoreFactoryImpl.java
+@@ -0,0 +1,172 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.on_device_model;
++
++import org.chromium.base.Callback;
++import org.chromium.base.CommandLine;
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.build.annotations.ServiceImpl;
++import org.chromium.components.optimization_guide.proto.ModelExecutionProto.ModelExecutionFeature;
++import org.chromium.on_device_model.mojom.DownloaderParams;
++import org.chromium.on_device_model.mojom.SessionParams;
++
++/**
++ * Serves the on-device model with Gemini Nano through AICore where the device has it, and with
++ * Gemma through LiteRT-LM everywhere else.
++ *
++ * <p>The first downloader asks ML Kit for the model's status. If ML Kit reports the model as
++ * available, downloadable, or downloading, AICore serves every session from then on. If ML Kit
++ * reports it as unavailable or fails, Gemma does. Developers can pick a backend with
++ * `--built-in-ai-backend=aicore|gemma|auto`.
++ */
++@NullMarked
++@ServiceImpl(AiCoreFactory.class)
++public class BuiltInAiCoreFactoryImpl implements AiCoreFactory {
++    private static final String TAG = "BuiltInAi";
++    private static final String BACKEND_SWITCH = "built-in-ai-backend";
++
++    private static final int UNDECIDED = 0;
++    private static final int AICORE = 1;
++    private static final int GEMMA = 2;
++
++    private static volatile int sBackend = UNDECIDED;
++    private static volatile boolean sReadSwitch;
++
++    private final MlKitAiCoreFactoryImpl mMlKitFactory = new MlKitAiCoreFactoryImpl();
++
++    @Override
++    public AiCoreSessionBackend createSessionBackend(
++            ModelExecutionFeature feature, SessionParams params) {
++        if (backend() == AICORE) {
++            try {
++                return mMlKitFactory.createSessionBackend(feature, params);
++            } catch (RuntimeException e) {
++                Log.e(TAG, "AICore failed. Using Gemma.", e);
++                sBackend = GEMMA;
++            }
++        }
++        return new GemmaSessionBackendImpl(params);
++    }
++
++    @Override
++    public AiCoreModelDownloaderBackend createModelDownloader(
++            ModelExecutionFeature feature, DownloaderParams params) {
++        return new ChoosingDownloader(feature, params);
++    }
++
++    private static int backend() {
++        if (!sReadSwitch) {
++            String value = CommandLine.getInstance().getSwitchValue(BACKEND_SWITCH);
++            if ("aicore".equals(value)) {
++                sBackend = AICORE;
++            } else if ("gemma".equals(value)) {
++                sBackend = GEMMA;
++            }
++            sReadSwitch = true;
++        }
++        return sBackend;
++    }
++
++    /** A downloader that settles the backend on first use, then forwards to it. */
++    private final class ChoosingDownloader implements AiCoreModelDownloaderBackend {
++        private final ModelExecutionFeature mFeature;
++        private final DownloaderParams mParams;
++        private volatile @Nullable AiCoreModelDownloaderBackend mDelegate;
++        private volatile boolean mIsDestroyed;
++
++        ChoosingDownloader(ModelExecutionFeature feature, DownloaderParams params) {
++            mFeature = feature;
++            mParams = params;
++        }
++
++        @Override
++        public void checkStatus(DownloaderResponder responder) {
++            withDelegate(delegate -> delegate.checkStatus(responder));
++        }
++
++        @Override
++        public void startDownload(DownloaderResponder responder) {
++            withDelegate(delegate -> delegate.startDownload(responder));
++        }
++
++        @Override
++        public void onNativeDestroyed() {
++            mIsDestroyed = true;
++            AiCoreModelDownloaderBackend delegate = mDelegate;
++            if (delegate != null) delegate.onNativeDestroyed();
++        }
++
++        private void withDelegate(Callback<AiCoreModelDownloaderBackend> then) {
++            AiCoreModelDownloaderBackend delegate = mDelegate;
++            if (delegate != null) {
++                then.onResult(delegate);
++                return;
++            }
++            int backend = backend();
++            if (backend == GEMMA) {
++                use(new GemmaModelDownloaderBackendImpl(), then);
++                return;
++            }
++
++            AiCoreModelDownloaderBackend mlKit;
++            try {
++                mlKit = mMlKitFactory.createModelDownloader(mFeature, mParams);
++            } catch (RuntimeException e) {
++                Log.e(TAG, "AICore failed.", e);
++                if (backend == AICORE) {
++                    use(new AiCoreModelDownloaderBackendUpstreamImpl(), then);
++                } else {
++                    sBackend = GEMMA;
++                    use(new GemmaModelDownloaderBackendImpl(), then);
++                }
++                return;
++            }
++            if (backend == AICORE) {
++                use(mlKit, then);
++                return;
++            }
++
++            // Undecided: AICore if ML Kit can serve the model, else Gemma.
++            mlKit.checkStatus(
++                    new DownloaderResponder() {
++                        @Override
++                        public void onStatusCheckResult(int modelStatus) {
++                            if (modelStatus == ModelStatus.AVAILABLE
++                                    || modelStatus == ModelStatus.DOWNLOADABLE
++                                    || modelStatus == ModelStatus.DOWNLOADING) {
++                                sBackend = AICORE;
++                                use(mlKit, then);
++                            } else {
++                                Log.i(TAG, "AICore reports status %d. Using Gemma.", modelStatus);
++                                mlKit.onNativeDestroyed();
++                                sBackend = GEMMA;
++                                use(new GemmaModelDownloaderBackendImpl(), then);
++                            }
++                        }
++
++                        @Override
++                        public void onAvailable(String baseModelName, String baseModelVersion) {}
++
++                        @Override
++                        public void onUnavailable(int downloadFailureReason) {}
++
++                        @Override
++                        public void onDownloadProgress(long downloadedBytes, long totalBytes) {}
++                    });
++        }
++
++        private void use(
++                AiCoreModelDownloaderBackend delegate,
++                Callback<AiCoreModelDownloaderBackend> then) {
++            mDelegate = delegate;
++            if (mIsDestroyed) {
++                delegate.onNativeDestroyed();
++            }
++            then.onResult(delegate);
++        }
++    }
++}
+diff --git a/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModel.java b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModel.java
+new file mode 100644
+index 0000000000000..52eeca61c927d
+--- /dev/null
++++ b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModel.java
+@@ -0,0 +1,365 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.on_device_model;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.os.Build;
++import android.os.SystemClock;
++
++import com.google.ai.edge.litertlm.Backend;
++import com.google.ai.edge.litertlm.Engine;
++import com.google.ai.edge.litertlm.EngineConfig;
++import com.google.ai.edge.litertlm.LogSeverity;
++
++import org.chromium.base.Callback;
++import org.chromium.base.ContextUtils;
++import org.chromium.base.Log;
++import org.chromium.base.task.PostTask;
++import org.chromium.base.task.SequencedTaskRunner;
++import org.chromium.base.task.TaskTraits;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.net.ChromiumNetworkAdapter;
++import org.chromium.net.NetworkTrafficAnnotationTag;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Gemma 4 E2B through LiteRT-LM: downloads the model once from Hugging Face into the app's files,
++ * and keeps one engine loaded while sessions use it.
++ */
++@NullMarked
++final class GemmaModel {
++    private static final String TAG = "GemmaModel";
++
++    static final String NAME = "gemma-4-E2B-it";
++    static final String VERSION = "1";
++
++    private static final String FILE_NAME = "gemma-4-E2B-it.litertlm";
++    // Packaged for 64-bit ABIs only, by `chrome_public_apk_tmpl.gni`. Each one only needs those
++    // before it.
++    private static final String[] NATIVE_LIBRARIES = {"libLiteRt.so", "liblitertlm_jni.so"};
++    private static final String URL =
++            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/"
++                    + FILE_NAME;
++    // The file the browser was tested with. A different file fails the download.
++    private static final long SIZE = 2588147712L;
++    private static final String SHA256 =
++            "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c";
++
++    private static final NetworkTrafficAnnotationTag TRAFFIC_ANNOTATION =
++            NetworkTrafficAnnotationTag.createComplete(
++                    "built_in_ai_gemma_download",
++                    """
++                    semantics {
++                      sender: "Built-in AI"
++                      description:
++                        "Downloads the Gemma 4 E2B model from Hugging Face, which runs "
++                        "the built-in AI APIs on devices without Gemini Nano."
++                      trigger:
++                        "A page creates a session of a built-in AI API, such as "
++                        "LanguageModel.create(), after a user gesture, and the model "
++                        "is not on the device yet."
++                      data: "None. The request names only the model file."
++                      destination: OTHER
++                      destination_other: "huggingface.co and its download servers."
++                    }
++                    policy {
++                      cookies_allowed: NO
++                      setting:
++                        "None. The download starts only when a page asks for a "
++                        "model and the user has interacted with the page."
++                      policy_exception_justification: "Not implemented."
++                    }\
++                    """);
++
++    // Gemma on the CPU takes about 2 GB next to the browser. Phones with 8 GB of memory report
++    // a little less than that as their total.
++    private static final long MIN_TOTAL_MEMORY_BYTES = 5_500_000_000L;
++    // Room to leave on the disk on top of the model.
++    private static final long DISK_MARGIN_BYTES = 500_000_000L;
++    // The engine is unloaded when no session has used it for this long.
++    private static final long ENGINE_IDLE_MS = 60_000;
++    // Tries to download the model before reporting a failure, waiting 5 s more after each.
++    private static final int DOWNLOAD_ATTEMPTS = 10;
++    // The input and output tokens of one conversation.
++    private static final int MAX_NUM_TOKENS = 8192;
++
++    private static final Object sLock = new Object();
++    private static final List<DownloaderResponder> sWaiting = new ArrayList<>();
++    private static boolean sDownloading;
++
++    private static final SequencedTaskRunner sDownloadRunner =
++            PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK);
++    // Loads the engine and runs one generation at a time.
++    private static final SequencedTaskRunner sEngineRunner =
++            PostTask.createSequencedTaskRunner(TaskTraits.USER_BLOCKING_MAY_BLOCK);
++    // Only touched on `sEngineRunner`.
++    private static @Nullable Engine sEngine;
++    private static long sLastUsed;
++    private static boolean sLoadFailed;
++
++    /** Thrown when the disk has no room for the model. */
++    private static class NotEnoughSpaceException extends IOException {}
++
++    private GemmaModel() {}
++
++    /** Whether this phone has the memory to run Gemma next to the browser. */
++    static boolean isDeviceEligible() {
++        ActivityManager activityManager =
++                (ActivityManager)
++                        ContextUtils.getApplicationContext()
++                                .getSystemService(Context.ACTIVITY_SERVICE);
++        if (activityManager == null) return false;
++        ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
++        activityManager.getMemoryInfo(memoryInfo);
++        return memoryInfo.totalMem >= MIN_TOTAL_MEMORY_BYTES;
++    }
++
++    static boolean isDownloaded() {
++        return modelFile().length() == SIZE;
++    }
++
++    static boolean isDownloading() {
++        synchronized (sLock) {
++            return sDownloading;
++        }
++    }
++
++    /**
++     * Downloads the model, or joins the download in progress, and tells `responder` how it went.
++     */
++    static void download(DownloaderResponder responder) {
++        synchronized (sLock) {
++            sWaiting.add(responder);
++            if (sDownloading) return;
++            sDownloading = true;
++        }
++        sDownloadRunner.execute(GemmaModel::runDownload);
++    }
++
++    /**
++     * Runs `task` on the engine's sequence with the loaded engine, or null when the model can't be
++     * loaded. Tasks run one at a time, so `task` may block until its generation ends.
++     */
++    static void runWithEngine(Callback<@Nullable Engine> task) {
++        sEngineRunner.execute(
++                () -> {
++                    task.onResult(loadEngine());
++                    sLastUsed = SystemClock.elapsedRealtime();
++                    sEngineRunner.postDelayedTask(GemmaModel::unloadIfIdle, ENGINE_IDLE_MS);
++                });
++    }
++
++    private static File modelDir() {
++        return new File(ContextUtils.getApplicationContext().getFilesDir(), "built_in_ai");
++    }
++
++    private static File modelFile() {
++        return new File(modelDir(), FILE_NAME);
++    }
++
++    private static @Nullable Engine loadEngine() {
++        if (sEngine != null) return sEngine;
++        if (sLoadFailed || !isDownloaded()) return null;
++        try {
++            loadNativeLibraries();
++            Engine.Companion.setNativeMinLogSeverity(LogSeverity.ERROR);
++            // Text only for now: no vision or audio backend.
++            Engine engine =
++                    new Engine(
++                            new EngineConfig(
++                                    modelFile().getPath(),
++                                    new Backend.CPU(),
++                                    null,
++                                    null,
++                                    MAX_NUM_TOKENS));
++            engine.initialize();
++            sEngine = engine;
++        } catch (LinkageError e) {
++            // The native library is missing or broken. After the first failure, the class that
++            // loads it throws `NoClassDefFoundError`, so don't try again.
++            sLoadFailed = true;
++            Log.e(TAG, "Failed to load LiteRT-LM.", e);
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Failed to load Gemma.", e);
++        }
++        return sEngine;
++    }
++
++    /**
++     * Loads LiteRT-LM's native libraries from the base module. LiteRT-LM calls
++     * `System.loadLibrary()` from the class loader of the split it lives in, whose library path is
++     * empty, so it would find neither its JNI library nor LiteRT's, which that one links against.
++     * Once loaded by path, both are found by name. LiteRT's goes first.
++     */
++    private static void loadNativeLibraries() {
++        for (String library : NATIVE_LIBRARIES) {
++            System.load(nativeLibraryPath(library));
++        }
++    }
++
++    private static String nativeLibraryPath(String library) {
++        ApplicationInfo info = ContextUtils.getApplicationContext().getApplicationInfo();
++        // Extracted libraries live in `nativeLibraryDir`. Otherwise they stay uncompressed in the
++        // base APK, where the linker can map them directly.
++        File extracted = new File(info.nativeLibraryDir, library);
++        if (extracted.exists()) return extracted.getPath();
++        return info.sourceDir + "!/lib/" + Build.SUPPORTED_64_BIT_ABIS[0] + "/" + library;
++    }
++
++    private static void unloadIfIdle() {
++        Engine engine = sEngine;
++        if (engine == null) return;
++        if (SystemClock.elapsedRealtime() - sLastUsed < ENGINE_IDLE_MS) return;
++        sEngine = null;
++        engine.close();
++    }
++
++    private static void runDownload() {
++        boolean success = false;
++        @DownloadFailureReason int reason = DownloadFailureReason.DOWNLOAD_GENERAL_ERROR;
++        // Blink's `CreateMonitor` CHECKs that the first progress it sees is 0, and the broker
++        // passes the first update through unchanged. A resumed download starts above 0.
++        reportProgress(0);
++        // The broker gives up on the model for the rest of the browser's life when a download
++        // fails, so dropped connections are retried here, each time resuming the partial file.
++        for (int attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt++) {
++            try {
++                success = fetchAndVerify();
++                break;
++            } catch (NotEnoughSpaceException e) {
++                reason = DownloadFailureReason.DOWNLOAD_NOT_ENOUGH_DISK_SPACE_ERROR;
++                break;
++            } catch (NoSuchAlgorithmException e) {
++                Log.e(TAG, "Failed to download Gemma.", e);
++                break;
++            } catch (IOException e) {
++                Log.w(TAG, "Gemma's download failed, attempt %d.", attempt, e);
++                if (attempt < DOWNLOAD_ATTEMPTS) {
++                    SystemClock.sleep(Math.min(60_000L, 5_000L * attempt));
++                }
++            }
++        }
++        List<DownloaderResponder> waiting;
++        synchronized (sLock) {
++            waiting = new ArrayList<>(sWaiting);
++            sWaiting.clear();
++            sDownloading = false;
++        }
++        for (DownloaderResponder responder : waiting) {
++            if (success) {
++                responder.onAvailable(NAME, VERSION);
++            } else {
++                responder.onUnavailable(reason);
++            }
++        }
++    }
++
++    private static void reportProgress(long downloadedBytes) {
++        List<DownloaderResponder> waiting;
++        synchronized (sLock) {
++            waiting = new ArrayList<>(sWaiting);
++        }
++        for (DownloaderResponder responder : waiting) {
++            responder.onDownloadProgress(downloadedBytes, SIZE);
++        }
++    }
++
++    /** Downloads into a partial file, resuming it if there is one, and checks it. */
++    private static boolean fetchAndVerify() throws IOException, NoSuchAlgorithmException {
++        File dir = modelDir();
++        if (!dir.isDirectory() && !dir.mkdirs()) {
++            throw new IOException("Cannot create " + dir);
++        }
++        File partial = new File(dir, FILE_NAME + ".part");
++        long downloaded = partial.length();
++        if (downloaded > SIZE) {
++            partial.delete();
++            downloaded = 0;
++        }
++        if (dir.getUsableSpace() < SIZE - downloaded + DISK_MARGIN_BYTES) {
++            throw new NotEnoughSpaceException();
++        }
++
++        if (downloaded < SIZE) {
++            HttpURLConnection connection =
++                    (HttpURLConnection)
++                            ChromiumNetworkAdapter.openConnection(new URL(URL), TRAFFIC_ANNOTATION);
++            try {
++                connection.setConnectTimeout(30_000);
++                connection.setReadTimeout(60_000);
++                if (downloaded > 0) {
++                    connection.setRequestProperty("Range", "bytes=" + downloaded + "-");
++                }
++                int code = connection.getResponseCode();
++                boolean append = code == HttpURLConnection.HTTP_PARTIAL;
++                if (!append && code != HttpURLConnection.HTTP_OK) {
++                    throw new IOException("HTTP " + code);
++                }
++                if (!append) downloaded = 0;
++                reportProgress(downloaded);
++                try (InputStream in = connection.getInputStream();
++                        OutputStream out = new FileOutputStream(partial, append)) {
++                    byte[] buffer = new byte[1 << 20];
++                    long lastReported = downloaded;
++                    int read;
++                    while ((read = in.read(buffer)) != -1) {
++                        out.write(buffer, 0, read);
++                        downloaded += read;
++                        // About every 1%.
++                        if (downloaded - lastReported >= SIZE / 100) {
++                            reportProgress(downloaded);
++                            lastReported = downloaded;
++                        }
++                    }
++                }
++            } finally {
++                connection.disconnect();
++            }
++        }
++
++        if (partial.length() != SIZE || !SHA256.equals(sha256(partial))) {
++            Log.e(TAG, "Gemma's file does not match. Downloading it again next time.");
++            partial.delete();
++            return false;
++        }
++        if (!partial.renameTo(modelFile())) {
++            throw new IOException("Cannot rename " + partial);
++        }
++        reportProgress(SIZE);
++        return true;
++    }
++
++    private static String sha256(File file) throws IOException, NoSuchAlgorithmException {
++        MessageDigest digest = MessageDigest.getInstance("SHA-256");
++        try (InputStream in = new FileInputStream(file)) {
++            byte[] buffer = new byte[1 << 20];
++            int read;
++            while ((read = in.read(buffer)) != -1) {
++                digest.update(buffer, 0, read);
++            }
++        }
++        StringBuilder hex = new StringBuilder();
++        for (byte b : digest.digest()) {
++            hex.append(String.format(Locale.ROOT, "%02x", b));
++        }
++        return hex.toString();
++    }
++}
+diff --git a/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModelDownloaderBackendImpl.java b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModelDownloaderBackendImpl.java
+new file mode 100644
+index 0000000000000..31facb199f1e9
+--- /dev/null
++++ b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaModelDownloaderBackendImpl.java
+@@ -0,0 +1,68 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.on_device_model;
++
++import org.chromium.build.annotations.NullMarked;
++
++/** Reports and downloads Gemma for the model broker. See {@link GemmaModel}. */
++@NullMarked
++class GemmaModelDownloaderBackendImpl implements AiCoreModelDownloaderBackend {
++    private volatile boolean mIsDestroyed;
++
++    @Override
++    public void checkStatus(DownloaderResponder responder) {
++        if (mIsDestroyed || !GemmaModel.isDeviceEligible()) {
++            responder.onStatusCheckResult(ModelStatus.UNAVAILABLE);
++        } else if (GemmaModel.isDownloaded()) {
++            responder.onStatusCheckResult(ModelStatus.AVAILABLE);
++        } else if (GemmaModel.isDownloading()) {
++            responder.onStatusCheckResult(ModelStatus.DOWNLOADING);
++        } else {
++            responder.onStatusCheckResult(ModelStatus.DOWNLOADABLE);
++        }
++    }
++
++    @Override
++    public void startDownload(DownloaderResponder responder) {
++        if (mIsDestroyed || !GemmaModel.isDeviceEligible()) {
++            responder.onUnavailable(DownloadFailureReason.FEATURE_NOT_AVAILABLE);
++        } else if (GemmaModel.isDownloaded()) {
++            responder.onAvailable(GemmaModel.NAME, GemmaModel.VERSION);
++        } else {
++            GemmaModel.download(
++                    new DownloaderResponder() {
++                        @Override
++                        public void onAvailable(String baseModelName, String baseModelVersion) {
++                            if (!mIsDestroyed) {
++                                responder.onAvailable(baseModelName, baseModelVersion);
++                            }
++                        }
++
++                        @Override
++                        public void onUnavailable(int downloadFailureReason) {
++                            if (!mIsDestroyed) responder.onUnavailable(downloadFailureReason);
++                        }
++
++                        @Override
++                        public void onStatusCheckResult(int modelStatus) {
++                            if (!mIsDestroyed) responder.onStatusCheckResult(modelStatus);
++                        }
++
++                        @Override
++                        public void onDownloadProgress(long downloadedBytes, long totalBytes) {
++                            if (!mIsDestroyed) {
++                                responder.onDownloadProgress(downloadedBytes, totalBytes);
++                            }
++                        }
++                    });
++        }
++    }
++
++    @Override
++    public void onNativeDestroyed() {
++        // The download goes on for the next session. Nothing is reported to this one anymore.
++        mIsDestroyed = true;
++    }
++}
+diff --git a/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaSessionBackendImpl.java b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaSessionBackendImpl.java
+new file mode 100644
+index 0000000000000..0eef589746a08
+--- /dev/null
++++ b/services/on_device_model/android/java/src/org/chromium/on_device_model/GemmaSessionBackendImpl.java
+@@ -0,0 +1,227 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.on_device_model;
++
++import com.google.ai.edge.litertlm.Content;
++import com.google.ai.edge.litertlm.Contents;
++import com.google.ai.edge.litertlm.Conversation;
++import com.google.ai.edge.litertlm.ConversationConfig;
++import com.google.ai.edge.litertlm.Engine;
++import com.google.ai.edge.litertlm.Message;
++import com.google.ai.edge.litertlm.MessageCallback;
++import com.google.ai.edge.litertlm.Role;
++import com.google.ai.edge.litertlm.SamplerConfig;
++
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.on_device_model.mojom.GenerateOptions;
++import org.chromium.on_device_model.mojom.InputPiece;
++import org.chromium.on_device_model.mojom.SessionParams;
++import org.chromium.on_device_model.mojom.Token;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.concurrent.CountDownLatch;
++
++/**
++ * Runs sessions on Gemma through LiteRT-LM. Each generate call carries the whole conversation, so
++ * each one runs in a new LiteRT-LM conversation, with Gemma's own chat template.
++ */
++@NullMarked
++class GemmaSessionBackendImpl implements AiCoreSessionBackend {
++    private static final String TAG = "GemmaSession";
++
++    private final SessionParams mParams;
++    private volatile boolean mIsDestroyed;
++    private volatile @Nullable Conversation mRunning;
++
++    /** A conversation split into what LiteRT-LM takes. */
++    static final class Prompt {
++        final String system;
++        final List<Message> history;
++        final Message last;
++
++        Prompt(String system, List<Message> history, Message last) {
++            this.system = system;
++            this.history = history;
++            this.last = last;
++        }
++    }
++
++    GemmaSessionBackendImpl(SessionParams params) {
++        mParams = params;
++    }
++
++    @Override
++    public void generate(
++            GenerateOptions generateOptions, InputPiece[] inputPieces, SessionResponder responder) {
++        Prompt prompt = toPrompt(inputPieces);
++        if (prompt == null) {
++            Log.w(TAG, "The input does not end with a turn of the user.");
++            responder.onComplete(GenerateResult.INFERENCE_REQUEST_PROCESSING_ERROR);
++            return;
++        }
++        GemmaModel.runWithEngine(engine -> run(engine, prompt, responder));
++    }
++
++    @Override
++    public void getSizeInTokens(InputPiece[] inputPieces, SessionResponder responder) {
++        // LiteRT-LM counts tokens only for a conversation that has run. Estimate about four
++        // characters per token, as the model does for English.
++        int characters = 0;
++        int tokens = 0;
++        for (InputPiece piece : inputPieces) {
++            if (piece.which() == InputPiece.Tag.Text) {
++                characters += piece.getText().length();
++            } else if (piece.which() == InputPiece.Tag.Token) {
++                tokens++;
++            }
++        }
++        responder.onSizeInTokensResult(tokens + (characters + 3) / 4);
++    }
++
++    @Override
++    public void onNativeDestroyed() {
++        mIsDestroyed = true;
++        Conversation running = mRunning;
++        if (running != null) running.cancelProcess();
++    }
++
++    /** Runs on the engine's sequence, and blocks it until the generation ends. */
++    private void run(@Nullable Engine engine, Prompt prompt, SessionResponder responder) {
++        if (mIsDestroyed) return;
++        if (engine == null) {
++            Log.w(TAG, "Gemma is not loaded.");
++            responder.onComplete(GenerateResult.GET_FEATURE_ERROR);
++            return;
++        }
++        Conversation conversation;
++        try {
++            conversation =
++                    engine.createConversation(
++                            new ConversationConfig(
++                                    systemContents(prompt.system),
++                                    prompt.history,
++                                    Collections.emptyList(),
++                                    new SamplerConfig(
++                                            Math.max(1, mParams.topK),
++                                            1.0,
++                                            mParams.temperature,
++                                            0)));
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Failed to start a conversation.", e);
++            responder.onComplete(GenerateResult.INFERENCE_GENERAL_ERROR);
++            return;
++        }
++
++        CountDownLatch done = new CountDownLatch(1);
++        mRunning = conversation;
++        try {
++            conversation.sendMessageAsync(
++                    prompt.last,
++                    new MessageCallback() {
++                        @Override
++                        public void onMessage(Message message) {
++                            String text = textOf(message);
++                            if (!text.isEmpty() && !mIsDestroyed) responder.onResponse(text);
++                        }
++
++                        @Override
++                        public void onDone() {
++                            if (!mIsDestroyed) responder.onComplete(GenerateResult.SUCCESS);
++                            done.countDown();
++                        }
++
++                        @Override
++                        public void onError(Throwable error) {
++                            Log.e(TAG, "Generation failed.", error);
++                            if (!mIsDestroyed) {
++                                responder.onComplete(GenerateResult.INFERENCE_GENERAL_ERROR);
++                            }
++                            done.countDown();
++                        }
++                    });
++            done.await();
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Generation failed.", e);
++            if (!mIsDestroyed) responder.onComplete(GenerateResult.INFERENCE_GENERAL_ERROR);
++        } catch (InterruptedException e) {
++            conversation.cancelProcess();
++            Thread.currentThread().interrupt();
++        } finally {
++            mRunning = null;
++            conversation.close();
++        }
++    }
++
++    private static Contents systemContents(String system) {
++        if (system.isEmpty()) {
++            return Contents.Companion.of(Collections.<Content>emptyList());
++        }
++        return Contents.Companion.of(system);
++    }
++
++    private static String textOf(Message message) {
++        StringBuilder text = new StringBuilder();
++        for (Content content : message.getContents().getContents()) {
++            if (content instanceof Content.Text textContent) {
++                text.append(textContent.getText());
++            }
++        }
++        return text.toString();
++    }
++
++    /**
++     * Splits Chromium's input into turns. Text between a role token (`Token.SYSTEM`, `Token.USER`,
++     * `Token.MODEL`) and `Token.END` belongs to that role. The input ends with a `Token.MODEL` that
++     * asks for the model's turn. Text outside of any turn counts as the user's. Returns null when
++     * the input does not end with a turn of the user.
++     */
++    static @Nullable Prompt toPrompt(InputPiece[] inputPieces) {
++        StringBuilder system = new StringBuilder();
++        List<Message> turns = new ArrayList<>();
++        StringBuilder text = new StringBuilder();
++        int role = -1;
++        for (InputPiece piece : inputPieces) {
++            if (piece.which() == InputPiece.Tag.Text) {
++                text.append(piece.getText());
++                continue;
++            }
++            if (piece.which() != InputPiece.Tag.Token) continue;
++            int token = piece.getToken();
++            if (token == Token.SYSTEM || token == Token.USER || token == Token.MODEL) {
++                addTurn(role, text, system, turns);
++                role = token;
++            } else if (token == Token.END) {
++                addTurn(role, text, system, turns);
++                role = -1;
++            }
++        }
++        // A model turn left open is the one to generate. Text in it would be a prefix of the
++        // answer, which LiteRT-LM conversations can't take, so it is dropped.
++        if (role != Token.MODEL) addTurn(role, text, system, turns);
++
++        if (turns.isEmpty()) return null;
++        Message last = turns.get(turns.size() - 1);
++        if (last.getRole() != Role.USER) return null;
++        return new Prompt(
++                system.toString(), new ArrayList<>(turns.subList(0, turns.size() - 1)), last);
++    }
++
++    private static void addTurn(
++            int role, StringBuilder text, StringBuilder system, List<Message> turns) {
++        String content = text.toString();
++        text.setLength(0);
++        if (role == Token.SYSTEM) {
++            system.append(content);
++        } else if (role == Token.MODEL) {
++            turns.add(Message.Companion.model(content));
++        } else if (role == Token.USER || !content.isEmpty()) {
++            turns.add(Message.Companion.user(content));
++        }
++    }
++}
+diff --git a/services/on_device_model/android/java/src/org/chromium/on_device_model/MlKitAiCoreFactoryImpl.java b/services/on_device_model/android/java/src/org/chromium/on_device_model/MlKitAiCoreFactoryImpl.java
+index f22bdf38ff6be..12c85a45f2c01 100644
+--- a/services/on_device_model/android/java/src/org/chromium/on_device_model/MlKitAiCoreFactoryImpl.java
++++ b/services/on_device_model/android/java/src/org/chromium/on_device_model/MlKitAiCoreFactoryImpl.java
+@@ -11,7 +11,6 @@ import com.google.mlkit.genai.prompt.GenerativeModel;
+ 
+ import org.chromium.base.ContextUtils;
+ import org.chromium.build.annotations.NullMarked;
+-import org.chromium.build.annotations.ServiceImpl;
+ import org.chromium.components.optimization_guide.proto.ModelExecutionProto.ModelExecutionFeature;
+ import org.chromium.on_device_model.mojom.DownloaderParams;
+ import org.chromium.on_device_model.mojom.SessionParams;
+@@ -19,9 +18,9 @@ import org.chromium.on_device_model.mojom.SessionParams;
+ /**
+  * Factory implementation for creating session and model downloader backends using MLKit Prompt
+  * APIs. This implementation uses Google MLKit's GenerativeModel for on-device AI.
++ * BuiltInAiCoreFactoryImpl uses it where the device has Gemini Nano.
+  */
+ @NullMarked
+-@ServiceImpl(AiCoreFactory.class)
+ public class MlKitAiCoreFactoryImpl implements AiCoreFactory {
+     // Guards one-time lazy initialization of MLKit. See ensureMlKitInitialized().
+     private static final Object sInitLock = new Object();
+diff --git a/third_party/litert_lm/.gitignore b/third_party/litert_lm/.gitignore
+new file mode 100644
+index 0000000000000..3015774bfa821
+--- /dev/null
++++ b/third_party/litert_lm/.gitignore
+@@ -0,0 +1 @@
++/android/
+diff --git a/third_party/litert_lm/BUILD.gn b/third_party/litert_lm/BUILD.gn
+new file mode 100644
+index 0000000000000..2f9a6769a712e
+--- /dev/null
++++ b/third_party/litert_lm/BUILD.gn
+@@ -0,0 +1,29 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/config/android/rules.gni")
++
++assert(is_android, "This LiteRT-LM build is for Android.")
++
++# Run `fetch.py` first. It downloads both prebuilts into `android/`.
++
++java_prebuilt("gson_java") {
++  jar_path = "android/gson.jar"
++  supports_android = true
++  enable_bytecode_checks = false
++}
++
++# The Kotlin API and `liblitertlm_jni.so`, which runs Gemma on the CPU.
++android_aar_prebuilt("litert_lm_java") {
++  aar_path = "android/litertlm-android.aar"
++  info_path = "litert_lm.info"
++  extract_native_libraries = true
++  enable_bytecode_checks = false
++  proguard_configs = [ "proguard.flags" ]
++  deps = [
++    ":gson_java",
++    "//third_party/android_deps:kotlin_stdlib_java",
++    "//third_party/android_deps:org_jetbrains_kotlinx_kotlinx_coroutines_android_java",
++  ]
++}
+diff --git a/third_party/litert_lm/README.chromium b/third_party/litert_lm/README.chromium
+new file mode 100644
+index 0000000000000..170e307afa373
+--- /dev/null
++++ b/third_party/litert_lm/README.chromium
+@@ -0,0 +1,23 @@
++Name: LiteRT-LM
++Short Name: litert_lm
++URL: https://github.com/google-ai-edge/LiteRT-LM
++Version: 0.20.1
++Update Mechanism: Manual
++License: Apache-2.0
++License File: android/LICENSE
++Security Critical: Yes
++Shipped: yes
++
++Description:
++LiteRT-LM runs large language models such as Gemma 4 on device. Chromium for
++Android uses its Kotlin API and native library from the `litertlm-android`
++Maven artifact to back the built-in AI APIs with Gemma 4 where Gemini Nano
++through AICore is not available. Gson comes along because the Kotlin API needs
++it, and `libLiteRt.so` from the `litert` 2.4.1 artifact (Apache-2.0,
++`android/LICENSE.litert`) because `liblitertlm_jni.so` links against it.
++
++`fetch.py` downloads them into `android/`, checking pinned SHA-256 sums.
++None of them is checked in.
++
++Local Modifications:
++None
+diff --git a/third_party/litert_lm/fetch.py b/third_party/litert_lm/fetch.py
+new file mode 100644
+index 0000000000000..ca81bfe392c80
+--- /dev/null
++++ b/third_party/litert_lm/fetch.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++"""Fetches LiteRT-LM for Android and what it needs.
++
++Everything comes from Maven with pinned checksums, into `android/`. Nothing
++is checked in. Run again after changing a version.
++
++- The LiteRT-LM AAR: its Kotlin API and `liblitertlm_jni.so`.
++- Gson, which the Kotlin API uses.
++- `libLiteRt.so` from the LiteRT AAR, which `liblitertlm_jni.so` links
++  against. The rest of that AAR, TensorFlow Lite's Java API, is not used.
++"""
++
++import hashlib
++import os
++import sys
++import urllib.request
++import zipfile
++
++LITERT_LM_VERSION = '0.20.1'
++LITERT_VERSION = '2.4.1'
++GSON_VERSION = '2.14.0'
++
++MAVEN = 'https://dl.google.com/android/maven2'
++
++FILES = [
++    (f'litertlm-android-{LITERT_LM_VERSION}.aar',
++     f'{MAVEN}/com/google/ai/edge/litertlm/litertlm-android/'
++     f'{LITERT_LM_VERSION}/litertlm-android-{LITERT_LM_VERSION}.aar',
++     '39aadcadd85b1e3b21059b283b91f27bd61e0c27554ef224f97378523f927c6d'),
++    (f'litert-{LITERT_VERSION}.aar',
++     f'{MAVEN}/com/google/ai/edge/litert/litert/{LITERT_VERSION}/'
++     f'litert-{LITERT_VERSION}.aar',
++     '0d49ab9546289cba4fd3124fcb4fdec000b782735e666bed4941968e26e73373'),
++    (f'gson-{GSON_VERSION}.jar',
++     'https://repo1.maven.org/maven2/com/google/code/gson/gson/'
++     f'{GSON_VERSION}/gson-{GSON_VERSION}.jar',
++     '2cbd119bf1961c28788310963dc80ba65f58cdeec1dd139c8bdb1240faa2c36f'),
++]
++
++# The names BUILD.gn refers to, so a version change needs no BUILD.gn edit.
++LOCAL_NAMES = {
++    f'litertlm-android-{LITERT_LM_VERSION}.aar': 'litertlm-android.aar',
++    f'litert-{LITERT_VERSION}.aar': 'litert.aar',
++    f'gson-{GSON_VERSION}.jar': 'gson.jar',
++}
++
++# The ABIs LiteRT-LM ships for. Chromium packages `libLiteRt.so` from
++# `android/<abi>/`.
++ABIS = ['arm64-v8a', 'x86_64']
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++
++
++def download(url):
++  with urllib.request.urlopen(url) as response:
++    return response.read()
++
++
++def main():
++  directory = os.path.join(HERE, 'android')
++  os.makedirs(directory, exist_ok=True)
++  for name, url, sha256 in FILES:
++    data = download(url)
++    digest = hashlib.sha256(data).hexdigest()
++    if digest != sha256:
++      sys.exit(f'{name}: sha256 {digest}, expected {sha256}')
++    with open(os.path.join(directory, LOCAL_NAMES[name]), 'wb') as f:
++      f.write(data)
++  # The licenses that README.chromium names, for about:credits.
++  with zipfile.ZipFile(os.path.join(directory, 'litertlm-android.aar')) as aar:
++    with open(os.path.join(directory, 'LICENSE'), 'wb') as f:
++      f.write(aar.read('LICENSE'))
++  with zipfile.ZipFile(os.path.join(directory, 'litert.aar')) as aar:
++    with open(os.path.join(directory, 'LICENSE.litert'), 'wb') as f:
++      f.write(aar.read('LICENSE'))
++    for abi in ABIS:
++      os.makedirs(os.path.join(directory, abi), exist_ok=True)
++      with open(os.path.join(directory, abi, 'libLiteRt.so'), 'wb') as f:
++        f.write(aar.read(f'jni/{abi}/libLiteRt.so'))
++  with open(os.path.join(directory, 'VERSION'), 'w') as f:
++    f.write(f'litertlm-android {LITERT_LM_VERSION}\nlitert {LITERT_VERSION}\n'
++            f'gson {GSON_VERSION}\n')
++  print(f'LiteRT-LM {LITERT_LM_VERSION}, LiteRT {LITERT_VERSION}, and Gson '
++        f'{GSON_VERSION} fetched.')
++
++
++if __name__ == '__main__':
++  main()
+diff --git a/third_party/litert_lm/litert_lm.info b/third_party/litert_lm/litert_lm.info
+new file mode 100644
+index 0000000000000..fbd95a0a92337
+--- /dev/null
++++ b/third_party/litert_lm/litert_lm.info
+@@ -0,0 +1,18 @@
++# Generated by //build/android/gyp/aar.py
++# To regenerate, use "update_android_aar_prebuilts = true" and run "gn gen".
++
++aidl = []
++assets = []
++has_classes_jar = true
++has_native_libraries = true
++has_proguard_flags = false
++has_r_text_file = true
++is_manifest_empty = true
++manifest_package = "com.google.ai.edge.litertlm"
++native_libraries = [
++  "jni/arm64-v8a/liblitertlm_jni.so",
++  "jni/x86_64/liblitertlm_jni.so"
++]
++resources = []
++subjar_tuples = []
++subjars = []
+diff --git a/third_party/litert_lm/proguard.flags b/third_party/litert_lm/proguard.flags
+new file mode 100644
+index 0000000000000..d58d3f448835f
+--- /dev/null
++++ b/third_party/litert_lm/proguard.flags
+@@ -0,0 +1,15 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++# The native library calls back into these classes and reads their fields by
++# name, and the AAR ships no rules of its own. Tool calling through Kotlin
++# reflection (`tool()`, `ReflectionTool`) needs kotlin-reflect, which is not
++# shipped, so those classes are left for R8 to remove.
++-keep class !com.google.ai.edge.litertlm.ToolKt**,!com.google.ai.edge.litertlm.ReflectionTool**,com.google.ai.edge.litertlm.** { *; }
++-dontwarn com.google.ai.edge.litertlm.**
++-dontwarn kotlin.reflect.full.**
++
++# LiteRT-LM converts messages and tool descriptions with Gson.
++-keep class com.google.gson.** { *; }
++-dontwarn com.google.gson.**
+-- 
+2.56.1.987.g2ec0ab4260-goog
+

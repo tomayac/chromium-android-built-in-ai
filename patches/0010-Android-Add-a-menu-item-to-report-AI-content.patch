@@ -1,0 +1,154 @@
+From 4647b3345b386e98a3c4057a05240acfb1c0db8e Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Tue, 15 Dec 2026 13:34:20 +0000
+Subject: [PATCH] [Android] Add a menu item to report AI content
+
+Google Play's AI-Generated Content policy asks apps that generate
+content with AI to let users report offensive output without leaving
+the app. Add a "Report AI content" item after "Help & feedback" in the
+app menu. It opens the report page from the `ai_content_report_url`
+channel constant in a new tab and passes along the current page URL,
+except in Incognito.
+
+Builds that leave the constant empty, such as plain Chromium, do not
+show the item.
+---
+ chrome/android/java/res/values/ids.xml        |  1 +
+ .../values/channel_constants.xml              |  3 +++
+ .../values/channel_constants.xml              |  4 ++++
+ .../chrome/browser/app/ChromeActivity.java    | 11 +++++++++
+ .../TabbedAppMenuPropertiesDelegate.java      | 23 +++++++++++++++++++
+ .../strings/android_chrome_strings.grd        |  3 +++
+ 6 files changed, 45 insertions(+)
+
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index d35d1d174d293..a2a054791b474 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -245,6 +245,7 @@ found in the LICENSE file.
+     <item type="id" name="glic_unshare_menu_id" />
+     <item type="id" name="google_password_manager_menu_id" />
+     <item type="id" name="help_id" />
++    <item type="id" name="report_ai_content_id" />
+     <item type="id" name="help_parent_menu_id" />
+     <item type="id" name="history_parent_menu_id" />
+     <item type="id" name="homepage_menu_id" />
+diff --git a/chrome/android/java/res_built_in_ai/values/channel_constants.xml b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+index e09d0a581b76c..93628e4efdadd 100644
+--- a/chrome/android/java/res_built_in_ai/values/channel_constants.xml
++++ b/chrome/android/java/res_built_in_ai/values/channel_constants.xml
+@@ -15,4 +15,7 @@ found in the LICENSE file.
+     <!-- The First Run Experience offers Google sign-in and Google's usage
+          reporting, which this app has neither of. -->
+     <bool name="skip_first_run_experience">true</bool>
++    <!-- Google Play requires apps that generate content with AI to let users
++         report offensive content without leaving the app. -->
++    <string name="ai_content_report_url" translatable="false">https://tomayac.github.io/chromium-android-built-in-ai/report/?url=</string>
+ </resources>
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index 80b436c15e328..06ea01ace7764 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -13,4 +13,8 @@ found in the LICENSE file.
+     <string name="quick_action_search_widget_title" translatable="false">Chromium quick action search</string>
+     <!-- Whether the app starts without the First Run Experience. -->
+     <bool name="skip_first_run_experience">false</bool>
++    <!-- Where users report offensive content that the on-device AI models
++         generated, followed by the URL of the page. Empty for no report
++         menu item. -->
++    <string name="ai_content_report_url" translatable="false"></string>
+ </resources>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index d70524d7842c5..a9a9e79515f64 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -3289,6 +3289,17 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+             return true;
+         }
+ 
++        if (id == R.id.report_ai_content_id) {
++            boolean incognito = getTabModelSelector().isIncognitoSelected();
++            // Incognito pages stay out of the report.
++            String url = currentTab != null && !incognito ? currentTab.getUrl().getSpec() : "";
++            getTabCreator(incognito)
++                    .launchUrl(
++                            getString(R.string.ai_content_report_url) + Uri.encode(url),
++                            TabLaunchType.FROM_CHROME_UI);
++            return true;
++        }
++
+         if (id == R.id.feedback_form || id == R.id.report_issue_menu_id) {
+             if (!FeedbackPolicyManager.getInstance().isUserFeedbackAllowed()) {
+                 return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index d54311e10df15..0b66bcf27de22 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
+ import android.content.Context;
+ import android.content.res.Resources;
+ import android.graphics.drawable.Drawable;
++import android.text.TextUtils;
+ import android.util.SparseArray;
+ import android.view.View;
+ 
+@@ -566,6 +567,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Help
+         modelList.add(buildHelpItem());
+ 
++        // Report AI content
++        maybeAddReportAiContentItem(modelList);
++
+         // Managed by
+         if (shouldShowManagedByMenuItem(currentTab)) {
+             AppMenuItemUtils.maybeAddDividerLine(modelList, R.id.managed_by_divider_line_id);
+@@ -759,6 +763,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Help
+         modelList.add(buildHelpParentItem());
+ 
++        // Report AI content
++        maybeAddReportAiContentItem(modelList);
++
+         // Managed by
+         if (shouldShowManagedByMenuItem(currentTab)) {
+             AppMenuItemUtils.maybeAddDividerLine(modelList, R.id.managed_by_divider_line_id);
+@@ -1429,6 +1436,22 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         isMenuIconAtStart()));
+     }
+ 
++    private void maybeAddReportAiContentItem(MVCListAdapter.ModelList modelList) {
++        if (TextUtils.isEmpty(mContext.getString(R.string.ai_content_report_url))) return;
++        modelList.add(
++                new ListItem(
++                        AppMenuHandler.AppMenuItemType.STANDARD,
++                        AppMenuItemUtils.buildModelForStandardMenuItem(
++                                mContext,
++                                getAppMenuItemTheme(),
++                                R.id.report_ai_content_id,
++                                R.string.menu_report_ai_content,
++                                shouldShowIconBeforeItem()
++                                        ? R.drawable.ic_feedback_24dp
++                                        : Resources.ID_NULL,
++                                isMenuIconAtStart())));
++    }
++
+     private ListItem buildHelpParentItem() {
+         List<ListItem> submenuItems = new ArrayList<>();
+         submenuItems.add(buildAboutChromeItem());
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 81a957f93d4f9..11393f9f72464 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4720,6 +4720,9 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_LISTEN_TO_FEED" desc="Menu item for listening to the feed. [CHAR_LIMIT=27]">
+         Listen to the feed
+       </message>
++      <message name="IDS_MENU_REPORT_AI_CONTENT" desc="Menu item that opens a form to report offensive content that the on-device AI models generated for the current page. [CHAR_LIMIT=27]">
++        Report AI content
++      </message>
+       <message name="IDS_MENU_SETTINGS_ACCOUNT_ERROR" desc="Accessibility string for settings menu item with a badge on the icon in case of sync/identity error.">
+         Settings, Google Account error
+       </message>
+-- 
+2.56.1.987.g2ec0ab4260-goog
+
