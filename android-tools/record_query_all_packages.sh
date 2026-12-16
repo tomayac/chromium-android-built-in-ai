@@ -1,0 +1,51 @@
+#!/system/bin/sh
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Records the video for Google Play's QUERY_ALL_PACKAGES declaration on the
+# phone: the app opens, loads the page that explains the permission, and opens
+# the Phone, email, maps, and YouTube apps from its links. Key events stand in
+# for taps, which `input tap` does not deliver on the test phone.
+#
+#   adb push android-tools/record_query_all_packages.sh /data/local/tmp/
+#   adb shell sh /data/local/tmp/record_query_all_packages.sh
+#   adb pull /sdcard/query-all-packages.mp4
+
+PACKAGE=com.tomayac.chromium.builtinaibrowser
+PAGE='https://tomayac.github.io/chromium-android-built-in-ai/open-in-app/?demo'
+OUT=/sdcard/query-all-packages.mp4
+
+input keyevent KEYCODE_WAKEUP
+input keyevent KEYCODE_HOME
+am force-stop $PACKAGE
+sleep 2
+screenrecord --time-limit 80 $OUT &
+RECORDER=$!
+sleep 2
+
+# The app opens from the launcher.
+monkey -p $PACKAGE -c android.intent.category.LAUNCHER 1 >/dev/null
+sleep 5
+am start -a android.intent.action.VIEW -d "$PAGE" -p $PACKAGE >/dev/null
+sleep 8
+
+# Each link opens another app; Back returns to the browser, and Tab moves on
+# to the next link.
+for step in 1 2 3 4; do
+  input keyevent KEYCODE_ENTER
+  sleep 6
+  input keyevent KEYCODE_BACK
+  sleep 1
+  # Some apps need a second Back to hand control back to the browser.
+  if ! dumpsys activity activities | grep -q "topResumedActivity.*$PACKAGE"; then
+    input keyevent KEYCODE_BACK
+  fi
+  sleep 3
+  [ $step -lt 4 ] && input keyevent KEYCODE_TAB
+  sleep 1
+done
+
+sleep 2
+kill -INT $RECORDER
+wait $RECORDER
+echo "Saved $OUT"

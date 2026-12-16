@@ -49,6 +49,10 @@
         font-weight: 600;
         text-decoration: none;
       }
+      a.button:focus {
+        outline: 4px solid var(--accent);
+        outline-offset: 3px;
+      }
       .small {
         font-size: 0.9rem;
         opacity: 0.8;
@@ -95,5 +99,12 @@
         managers and credential providers.
       </p>
     </main>
+    <script>
+      // For the screen recording: with `?demo`, the first button starts
+      // focused, so key events can step through the buttons.
+      if (new URLSearchParams(location.search).has('demo')) {
+        document.querySelector('a.button').focus();
+      }
+    </script>
   </body>
 </html>
