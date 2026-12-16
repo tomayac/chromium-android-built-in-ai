@@ -6,3 +6,4 @@ android-tools/play.json
 *.jks
 android-tools/.secrets/
 __pycache__/
+play-console-prompt.md
