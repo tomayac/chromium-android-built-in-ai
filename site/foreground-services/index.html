@@ -1,0 +1,198 @@
+<!doctype html>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Foreground services</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --accent: #1a73e8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --accent: #8ab4f8;
+        }
+      }
+      body {
+        font:
+          18px/1.5 system-ui,
+          sans-serif;
+        margin: 0;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 1.6rem;
+        line-height: 1.2;
+      }
+      section {
+        display: none;
+      }
+      section.active {
+        display: block;
+      }
+      button,
+      a.button {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        margin: 20px 0;
+        padding: 14px 18px;
+        border: 2px solid var(--accent);
+        border-radius: 12px;
+        background: none;
+        color: var(--accent);
+        font: inherit;
+        font-weight: 600;
+        text-align: start;
+        text-decoration: none;
+      }
+      button:focus,
+      a.button:focus {
+        outline: 4px solid var(--accent);
+        outline-offset: 3px;
+      }
+      video {
+        width: 100%;
+        border-radius: 12px;
+        background: #000;
+      }
+      #status {
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section id="media">
+        <h1>Media playback in the background</h1>
+        <p>
+          Built-In AI Browser is a web browser. When a web page plays audio or
+          video and the user leaves the app or turns off the screen, playback
+          continues, with a media notification to pause, resume, or stop it.
+        </p>
+        <p>
+          The browser keeps playback running in a foreground service. This is
+          why it needs the <code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code>
+          permission. Every web browser built from Chromium does the same.
+        </p>
+        <button data-action="media">Play a video with sound</button>
+        <video
+          id="player"
+          playsinline
+          src="https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+        ></video>
+        <p class="small">Big Buck Bunny, © Blender Foundation, CC BY 3.0.</p>
+      </section>
+
+      <section id="camera">
+        <h1>Video calls in the background</h1>
+        <p>
+          Built-In AI Browser is a web browser. Web pages for video calls use
+          the camera and the microphone, after the user allows it. When the user
+          switches to another app during a call, the call keeps running, and a
+          notification shows that the camera and microphone are in use.
+        </p>
+        <p>
+          The browser keeps capture running in a foreground service. This is why
+          it needs the <code>FOREGROUND_SERVICE_CAMERA</code> and
+          <code>FOREGROUND_SERVICE_MICROPHONE</code> permissions. Every web
+          browser built from Chromium does the same.
+        </p>
+        <button data-action="camera">Start the camera and microphone</button>
+        <video id="preview" playsinline muted autoplay></video>
+      </section>
+
+      <section id="screen">
+        <h1>Screen sharing</h1>
+        <p>
+          Built-In AI Browser is a web browser. Web pages for video calls can
+          ask to share the screen with <code>getDisplayMedia()</code>. After
+          the user picks what to share in the system dialog, sharing continues
+          while the user switches to the app they want to show, and a
+          notification shows that the screen is being shared.
+        </p>
+        <p>
+          The browser keeps sharing running in a foreground service. This is why
+          it needs the <code>FOREGROUND_SERVICE_MEDIA_PROJECTION</code>
+          permission. Every web browser built from Chromium does the same.
+        </p>
+        <button data-action="screen">Share the screen</button>
+        <video id="shared" playsinline muted autoplay></video>
+      </section>
+
+      <section id="download">
+        <h1>Downloads in the background</h1>
+        <p>
+          Built-In AI Browser is a web browser. When the user downloads a file
+          and leaves the app, the download continues, with a notification that
+          shows its progress and lets the user pause or cancel it.
+        </p>
+        <p>
+          The browser keeps downloads running in a foreground service. This is
+          why it needs the <code>FOREGROUND_SERVICE_DATA_SYNC</code>
+          permission. Every web browser built from Chromium does the same.
+        </p>
+        <a
+          class="button"
+          href="https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
+          >Download a large file (Gemma 4 model, 2.6 GB)</a
+        >
+      </section>
+
+      <p id="status" role="status"></p>
+    </main>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const section =
+        document.getElementById(params.get('t')) ??
+        document.querySelector('section');
+      section.classList.add('active');
+      const status = document.querySelector('#status');
+
+      const actions = {
+        async media() {
+          const player = document.querySelector('#player');
+          await player.play();
+          status.textContent = 'Playing.';
+        },
+        async camera() {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: true,
+          });
+          document.querySelector('#preview').srcObject = stream;
+          status.textContent = 'Camera and microphone are on.';
+        },
+        async screen() {
+          const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+          });
+          document.querySelector('#shared').srcObject = stream;
+          status.textContent = 'Sharing the screen.';
+        },
+      };
+      for (const button of document.querySelectorAll('button[data-action]')) {
+        button.addEventListener('click', () =>
+          actions[button.dataset.action]().catch((error) => {
+            status.textContent = String(error);
+          }),
+        );
+      }
+
+      // For the screen recording: with `?demo`, the button starts focused, so
+      // key events can press it.
+      if (params.has('demo')) {
+        section.querySelector('button, a.button').focus();
+      }
+    </script>
+  </body>
+</html>
