@@ -86,7 +86,9 @@ def sign(bundle, keystore):
       '-keypass:env', 'UPLOAD_KEY_PASSWORD',
       '-sigalg', 'SHA256withRSA', '-digestalg', 'SHA-256',
       bundle, os.environ['UPLOAD_KEY_ALIAS'])
-  run('jarsigner', '-verify', '-strict', bundle)
+  # No `-strict`: it fails on every self-signed certificate, and upload keys are
+  # self-signed.
+  run('jarsigner', '-verify', bundle)
 
 
 def universal_apk(bundle, keystore, work):
