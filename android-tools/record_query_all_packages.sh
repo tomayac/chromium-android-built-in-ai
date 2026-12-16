@@ -13,7 +13,7 @@
 #   adb pull /sdcard/query-all-packages.mp4
 
 PACKAGE=com.tomayac.chromium.builtinaibrowser
-PAGE='https://tomayac.github.io/chromium-android-built-in-ai/open-in-app/?demo'
+PAGE='https://tomayac.github.io/chromium-android-built-in-ai/open-in-app/?demo&v='"$(date +%s)"
 OUT=/sdcard/query-all-packages.mp4
 
 # `zen_mode` values: 0 off, 1 priority only, 2 total silence, 3 alarms only.

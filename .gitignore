@@ -7,3 +7,4 @@ android-tools/play.json
 android-tools/.secrets/
 __pycache__/
 play-console-prompt.md
+play/*.mp4
