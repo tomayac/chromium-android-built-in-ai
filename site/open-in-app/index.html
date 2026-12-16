@@ -1,0 +1,99 @@
+<!doctype html>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Links that open other apps</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --accent: #1a73e8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --accent: #8ab4f8;
+        }
+      }
+      body {
+        font:
+          18px/1.5 system-ui,
+          sans-serif;
+        margin: 0;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 1.6rem;
+        line-height: 1.2;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+      }
+      li {
+        margin: 12px 0;
+      }
+      a.button {
+        display: block;
+        padding: 14px 18px;
+        border: 2px solid var(--accent);
+        border-radius: 12px;
+        color: var(--accent);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .small {
+        font-size: 0.9rem;
+        opacity: 0.8;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Links that open other apps</h1>
+      <p>
+        Built-In AI Browser is a web browser. When you tap a link that another
+        app on the device handles, such as a phone number, an email address, a
+        map location, or a video, the browser opens that app.
+      </p>
+      <p>
+        To find out which installed app can handle a link, the browser queries
+        the installed packages. This is why it needs the
+        <code>QUERY_ALL_PACKAGES</code> permission. Every web browser built from
+        Chromium does the same.
+      </p>
+      <ul>
+        <li>
+          <a class="button" href="tel:+18005550100">Call a phone number → Phone app</a>
+        </li>
+        <li>
+          <a class="button" href="mailto:hello@example.com?subject=Hello"
+            >Write an email → email app</a
+          >
+        </li>
+        <li>
+          <a class="button" href="geo:0,0?q=Brandenburg+Gate,+Berlin"
+            >Show a place on a map → maps app</a
+          >
+        </li>
+        <li>
+          <a class="button" href="https://www.youtube.com/@ChromeDevs"
+            >Watch videos → YouTube app</a
+          >
+        </li>
+      </ul>
+      <p class="small">
+        The browser also uses the package list to offer installed payment apps to
+        web pages that use the Payment Request API, and to find password
+        managers and credential providers.
+      </p>
+    </main>
+  </body>
+</html>
