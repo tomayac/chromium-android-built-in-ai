@@ -83,6 +83,16 @@ approve() {
   done
 }
 
+input keyevent KEYCODE_WAKEUP
+sleep 1
+if dumpsys window | grep -q 'mDreamingLockscreen=true\|isKeyguardShowing=true\|mShowingLockscreen=true'; then
+  echo 'The phone is locked. Unlock it and run this again.'
+  exit 1
+fi
+# Keeps the screen on while recording.
+STAY=$(settings get global stay_on_while_plugged_in)
+svc power stayon true
+
 # `zen_mode` values: 0 off, 1 priority only, 2 total silence, 3 alarms only.
 ZEN=$(settings get global zen_mode)
 cmd notification set_dnd none
@@ -137,6 +147,7 @@ log end
 kill -INT $RECORDER
 wait $RECORDER
 am force-stop $PACKAGE
+settings put global stay_on_while_plugged_in $STAY
 case $ZEN in
   1) cmd notification set_dnd priority ;;
   2) cmd notification set_dnd none ;;

@@ -60,6 +60,7 @@
         outline: 4px solid var(--accent);
         outline-offset: 3px;
       }
+      audio,
       video {
         width: 100%;
         border-radius: 12px;
@@ -84,12 +85,8 @@
           why it needs the <code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code>
           permission. Every web browser built from Chromium does the same.
         </p>
-        <button data-action="media">Play a video with sound</button>
-        <video
-          id="player"
-          playsinline
-          src="demo.webm"
-        ></video>
+        <button data-action="media">Play audio</button>
+        <audio id="player" controls src="demo.webm"></audio>
       </section>
 
       <section id="camera">
@@ -160,6 +157,10 @@
       const actions = {
         async media() {
           const player = document.querySelector('#player');
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: 'Media playback demo',
+            artist: 'Built-In AI Browser',
+          });
           await player.play();
           status.textContent = 'Playing.';
         },
