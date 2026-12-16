@@ -4,7 +4,8 @@
 #
 # Records the video for Google Play's QUERY_ALL_PACKAGES declaration on the
 # phone: the app opens, loads the page that explains the permission, and opens
-# the Phone, email, maps, and YouTube apps from its links. Key events stand in
+# the Phone, Play Store, maps, and YouTube apps from its links. Do Not Disturb
+# keeps notifications out of the video while it records. Key events stand in
 # for taps, which `input tap` does not deliver on the test phone.
 #
 #   adb push android-tools/record_query_all_packages.sh /data/local/tmp/
@@ -15,16 +16,20 @@ PACKAGE=com.tomayac.chromium.builtinaibrowser
 PAGE='https://tomayac.github.io/chromium-android-built-in-ai/open-in-app/?demo'
 OUT=/sdcard/query-all-packages.mp4
 
+# `zen_mode` values: 0 off, 1 priority only, 2 total silence, 3 alarms only.
+ZEN=$(settings get global zen_mode)
+cmd notification set_dnd none
 input keyevent KEYCODE_WAKEUP
 input keyevent KEYCODE_HOME
 am force-stop $PACKAGE
 sleep 2
+
+# The app opens from the launcher. The recording starts once the launch
+# animation covers the home screen.
+monkey -p $PACKAGE -c android.intent.category.LAUNCHER 1 >/dev/null
+sleep 0.3
 screenrecord --time-limit 80 $OUT &
 RECORDER=$!
-sleep 2
-
-# The app opens from the launcher.
-monkey -p $PACKAGE -c android.intent.category.LAUNCHER 1 >/dev/null
 sleep 5
 am start -a android.intent.action.VIEW -d "$PAGE" -p $PACKAGE >/dev/null
 sleep 8
@@ -48,4 +53,10 @@ done
 sleep 2
 kill -INT $RECORDER
 wait $RECORDER
+case $ZEN in
+  1) cmd notification set_dnd priority ;;
+  2) cmd notification set_dnd none ;;
+  3) cmd notification set_dnd alarms ;;
+  *) cmd notification set_dnd off ;;
+esac
 echo "Saved $OUT"
