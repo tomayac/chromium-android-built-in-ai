@@ -1,0 +1,83 @@
+<!doctype html>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Installing a downloaded app</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --accent: #1a73e8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --accent: #8ab4f8;
+        }
+      }
+      body {
+        font:
+          18px/1.5 system-ui,
+          sans-serif;
+        margin: 0;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 1.6rem;
+        line-height: 1.2;
+      }
+      a.button {
+        display: block;
+        margin: 20px 0;
+        padding: 14px 18px;
+        border: 2px solid var(--accent);
+        border-radius: 12px;
+        color: var(--accent);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      a.button:focus {
+        outline: 4px solid var(--accent);
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Installing a downloaded app</h1>
+      <p>
+        Built-In AI Browser is a web browser, so users can download files,
+        including Android apps (APK files) that websites offer outside the Play
+        Store.
+      </p>
+      <p>
+        When the user opens a downloaded APK file, the browser hands it to the
+        Android package installer, which asks the user before it installs
+        anything. This is why the browser needs the
+        <code>REQUEST_INSTALL_PACKAGES</code> permission. Every web browser
+        built from Chromium does the same.
+      </p>
+      <a class="button" href="https://f-droid.org/F-Droid.apk"
+        >Download an app: F-Droid.apk</a
+      >
+      <p>
+        F-Droid is an open-source app store. This demo stops at the installer's
+        prompt and installs nothing.
+      </p>
+    </main>
+    <script>
+      // For the screen recording: with `?demo`, the button starts focused, so
+      // key events can press it.
+      if (new URLSearchParams(location.search).has('demo')) {
+        document.querySelector('a.button').focus();
+      }
+    </script>
+  </body>
+</html>
