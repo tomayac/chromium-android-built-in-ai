@@ -411,6 +411,14 @@ def main():
   stages = STAGES[STAGES.index(args.start):]
   if args.no_release:
     stages = [s for s in stages if s != 'upload']
+  # The build runs on RBE, which needs LOAS credentials. Checking them first
+  # saves an hour of syncing before the build would fail.
+  if 'build' in stages and shutil.which('gcertstatus') and run(
+      'gcertstatus', '-check_remaining=3h', '-quiet', check=False).returncode:
+    sys.exit('The build needs LOAS credentials for RBE that last at least 3 '
+             'more hours. Run `gcert`, then run '
+             '~/Documents/chromium/chromium-android-built-in-ai/android-tools/'
+             'auto_release.sh')
   for stage in stages:
     print(f'\n== {stage}', flush=True)
     {'sync': sync, 'patch': apply_patches, 'polyfills': polyfills,
