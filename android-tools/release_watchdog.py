@@ -43,7 +43,9 @@ GRACE = datetime.timedelta(hours=12)
 REMINDER = 'Release Chrome {version}'
 # The titles of the issues that this closes once the release is out.
 OWN_TITLES = ('Release Chrome ', '[Test] Release Chrome ',
-              'Weekly release failed')
+              'Weekly release failed', 'Release workflow failed')
+# The release workflow's failures, which only close once Play has caught up.
+PLAY_TITLES = ('Release workflow failed',)
 COMMAND = ('~/Documents/chromium/chromium-android-built-in-ai/android-tools/'
            'auto_release.sh')
 
@@ -98,7 +100,9 @@ def main():
   published = datetime.datetime.fromtimestamp(stable['time'] / 1000,
                                               datetime.timezone.utc)
   with open(os.path.join(TOOLS, 'released.json')) as f:
-    released = json.load(f)['chrome']
+    state = json.load(f)
+  released = state['chrome']
+  on_play = state.get('play', {}).get('chrome', '0.0.0.0')
   now = datetime.datetime.now(datetime.timezone.utc)
   print(f'Chrome Android Stable {version}, out since '
         f'{published:%Y-%m-%d %H:%M} UTC. Released: {released}.')
@@ -106,7 +110,13 @@ def main():
   if args.test:
     version, released = '999.0.0.0', version
   elif version_key(released) >= version_key(version):
+    play_done = (version_key(on_play) >= version_key(released) and
+                 not state.get('playPending'))
     for issue in own_issues():
+      if issue['title'].startswith(PLAY_TITLES) and not play_done:
+        print(f'#{issue["number"]} stays open until Google Play has Chrome '
+              f'{released}.')
+        continue
       gh('issue', 'close', str(issue['number']), '--comment',
          f'Chrome {released} is released. Closing.')
       print(f'Closed #{issue["number"]}.')
@@ -126,11 +136,18 @@ def main():
     return
   body = f'''@{OWNER} Chrome {version} for Android has been out since {published:%B %-d}, but the weekly release on your Cloudtop didn't go out, so the browser is still on Chrome {released}. The Cloudtop may have been stopped, or the run failed: then there's an issue with its log.
 
-Start the Cloudtop, make sure `gcert` and remote builds work, and paste this in a terminal there:
+Start the Cloudtop, run `gcert` there, and paste this in a terminal:
 
 ```sh
 {COMMAND}
 ```
+
+To find out why the Monday run didn't happen:
+
+- `systemctl --user list-timers built-in-ai-browser-release.timer` shows when the timer last fired and fires next. If it lists nothing, install it with `android-tools/install_weekly_release.sh`.
+- `journalctl --user -u built-in-ai-browser-release.service --since -8d` shows the runs and their exit codes.
+- `ls -t ~/Documents/chromium/release-android/logs | head` lists the newest logs.
+- `loginctl show-user $USER -p Linger` should say `Linger=yes`, or the timer only fires while you are logged in.
 
 It builds the browser and starts the release workflow, which releases it on GitHub and Google Play. This issue closes itself once the release is out.'''
   if args.test:

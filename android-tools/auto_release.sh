@@ -29,6 +29,27 @@ export GIT_CONFIG_VALUE_0='git@github.com:'
 export GIT_CONFIG_KEY_1=credential.helper
 export GIT_CONFIG_VALUE_1='!gh auth git-credential'
 
+# Prints advice for the failures this log shows, as Markdown.
+release_hints() {
+  local log=$1 out=''
+  if grep -qE 'LOAS credentials|loas_check failed|need to run "gcert"' "$log"; then
+    out+="- **Credentials:** the Cloudtop's \`gcert\` had expired. Run \`gcert\` there, then the command below. Remote builds need it, and it lasts about 20 hours, so a Monday run only works when \`gcert\` ran on the Sunday evening or Monday morning."$'\n'
+  fi
+  if grep -qE 'git am|patch does not apply|Patch failed' "$log"; then
+    out+="- **Patch conflict:** a patch no longer applies to the new Chrome. In \`~/Documents/chromium/release-android/src\`, run \`git am --show-current-patch=diff\`, fix the files, \`git add\` them, and run \`git am --continue\`. Then resume with \`--from patch\`."$'\n'
+  fi
+  if grep -qE 'gclient|Failed to fetch|fatal: unable to access|Could not resolve host' "$log"; then
+    out+="- **Sync:** fetching Chromium failed, often a network hiccup. Run the command again; if it fails the same way, run \`gclient sync -D\` in \`~/Documents/chromium/release-android\` to see the error."$'\n'
+  fi
+  if grep -qE 'No space left on device' "$log"; then
+    out+="- **Disk:** the Cloudtop ran out of space. \`df -h ~\` shows how much is left; old builds in \`~/Documents/chromium/release-android/src/out\` and \`lib.unstripped\` copies are the usual suspects."$'\n'
+  fi
+  if grep -qE 'gh auth login|HTTP 401|Bad credentials|authentication failed' "$log"; then
+    out+="- **GitHub:** \`gh\` is logged out or its token expired. Run \`gh auth status\`, and \`gh auth login\` if needed."$'\n'
+  fi
+  [[ -n $out ]] && printf '\n**What the log points to:**\n\n%s\n' "$out"
+}
+
 scheduled=0
 if [[ ${1:-} == --scheduled ]]; then
   scheduled=1
@@ -54,6 +75,7 @@ fi
 if (( code && !scheduled )); then
   echo "Stopped with exit code $code. This run was started by hand, so it opens no issue."
 elif (( code )); then
+  hints=$(release_hints "$LOG")
   body=$(cat <<EOF
 @tomayac The weekly release on your Cloudtop stopped with exit code $code.
 
@@ -62,7 +84,7 @@ The end of \`$LOG\`:
 \`\`\`
 $(tail -40 "$LOG")
 \`\`\`
-
+$hints
 If a patch no longer applies, resolve the conflict in the release checkout, run \`git am --continue\` there, and then:
 
 \`\`\`sh

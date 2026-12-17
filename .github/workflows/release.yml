@@ -42,6 +42,8 @@ permissions:
   contents: write
   # Starts the Pages workflow.
   actions: write
+  # Reports failures.
+  issues: write
 
 concurrency: release
 
@@ -71,7 +73,21 @@ jobs:
           PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
           PLAY_JSON: ${{ secrets.PLAY_JSON }}
         run: |
+          set -o pipefail
           git config user.name "Thomas Steiner"
           git config user.email "tomac@google.com"
-          python3 android-tools/ci_release.py --chrome "$CHROME" --tag "$TAG" \
-              --track "$TRACK" --from "$FROM"
+          python3 -u android-tools/ci_release.py --chrome "$CHROME" \
+              --tag "$TAG" --track "$TRACK" --from "$FROM" 2>&1 |
+              tee "$RUNNER_TEMP/release.log"
+
+      # Opens an issue with the end of the log, what it points to, and the
+      # command that resumes the release.
+      - name: Report the failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHROME: ${{ inputs.chrome }}
+          TAG: ${{ inputs.tag }}
+          TRACK: ${{ inputs.track }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: LOG="$RUNNER_TEMP/release.log" python3 android-tools/release_failed.py
