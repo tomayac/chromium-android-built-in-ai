@@ -48,10 +48,10 @@ BUNDLETOOL = ('https://github.com/google/bundletool/releases/download/1.18.3/'
 RELEASED = os.path.join(TOOLS, 'released.json')
 
 
-def run(*cmd, cwd=None, capture=False):
+def run(*cmd, cwd=None, capture=False, check=True):
   shown = [part if not part.startswith('pass:') else 'pass:***' for part in cmd]
   print('+', ' '.join(shown), flush=True)
-  return subprocess.run(cmd, cwd=cwd, check=True, text=True,
+  return subprocess.run(cmd, cwd=cwd, check=check, text=True,
                         capture_output=capture).stdout
 
 
@@ -139,18 +139,40 @@ def release_github(chrome, tag, apk):
   run('gh', 'workflow', 'run', 'pages.yml', cwd=REPO)
 
 
-def release_play(chrome, bundle, account, track):
+def release_play(chrome, bundle, account, track, tag=None):
+  """Publishes `bundle` on `track`.
+
+  On production, a bundle that has to wait for an earlier review stays on its
+  GitHub release and is recorded as pending, so that the next run of
+  `catch_up.py` submits it, even when no newer Chrome has come out by then.
+  """
   state = recorded()
   submitted = state.get('play', {}).get('submitted')
   status = play.publish(account, bundle, chrome, track, submitted)
-  if status == 'committed' and track == 'production':
+  if track != 'production':
+    return status
+  pending = state.pop('playPending', None)
+  if status == 'committed':
     state['play'] = {
         'chrome': chrome,
         'submitted': datetime.datetime.now(
             datetime.timezone.utc).isoformat(timespec='seconds'),
     }
-    record(state)
-    push_record(f'Submit Chrome {chrome} to Google Play')
+    message = f'Submit Chrome {chrome} to Google Play'
+  else:
+    state['playPending'] = {'chrome': chrome, 'tag': tag}
+    message = f'Hold Chrome {chrome} for Google Play'
+  record(state)
+  push_record(message)
+  # Bundles that Play got, or that a newer one replaced, are done with.
+  done = set()
+  if pending and pending.get('tag') != tag:
+    done.add(pending['tag'])
+  if status == 'committed':
+    done.add(tag)
+  for old in sorted(t for t in done if t):
+    run('gh', 'release', 'delete-asset', old, ASSET, '--yes', cwd=REPO,
+        check=False)
   return status
 
 
@@ -186,8 +208,8 @@ def main():
     if args.start == 'github':
       release_github(args.chrome, args.tag, universal_apk(bundle, keystore,
                                                           work))
-    status = release_play(args.chrome, bundle, account, 'production')
-    run('gh', 'release', 'delete-asset', args.tag, ASSET, '--yes', cwd=REPO)
+    status = release_play(args.chrome, bundle, account, 'production',
+                          args.tag)
 
   if status == 'in-review':
     print(f'Released Chrome {args.chrome} on GitHub. Google Play still reviews '

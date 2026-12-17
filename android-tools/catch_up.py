@@ -126,6 +126,12 @@ def released():
     return json.load(f)['chrome']
 
 
+def play_pending():
+  """Returns the bundle that waits for Google Play, if any."""
+  with open(os.path.join(TOOLS, 'released.json')) as f:
+    return json.load(f).get('playPending')
+
+
 def branch_name(version):
   return f'built-in-ai-android-{version}'
 
@@ -390,6 +396,15 @@ def main():
   last = released()
   print(f'Newest Chrome Android Stable: {version}. Last released: {last}.')
   if version_key(version) <= version_key(last) and not args.force:
+    pending = play_pending()
+    if pending and not args.no_release and not args.internal_only:
+      # A bundle that waited for an earlier review gets another try on Play.
+      print(f'Up to date on GitHub. Submitting Chrome {pending["chrome"]} to '
+            'Google Play again.')
+      run('gh', 'workflow', 'run', 'release.yml', '-f',
+          f'chrome={pending["chrome"]}', '-f', f'tag={pending["tag"]}', '-f',
+          'from=play', cwd=REPO)
+      return
     print('Up to date.')
     return
 
