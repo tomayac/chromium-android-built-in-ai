@@ -1,0 +1,98 @@
+From 8df4bafbfddbf2381a7bde8bec452b9943a42e4b Mon Sep 17 00:00:00 2001
+From: Thomas Steiner <tomac@chromium.org>
+Date: Thu, 17 Dec 2026 09:32:35 +0000
+Subject: [PATCH] [Android] Drop the camera, microphone, and projection service
+ types
+
+Chromium only runs MediaCaptureNotificationService in the foreground
+when AndroidEnableBackgroundMediaCapturing is on, which the field trial
+setup does for desktop form factors only. On phones the service never
+uses the camera, microphone, or media projection types, yet Google Play
+asks for a declaration and a video for each of them.
+
+This removes the three permissions and the service types, stops the
+desktop override, and makes the service stay in the background in all
+cases, so it never calls startForeground() without a declared type.
+---
+ chrome/android/java/AndroidManifest.xml             | 13 ++-----------
+ .../media/MediaCaptureNotificationServiceImpl.java  |  7 +++----
+ chrome/browser/chrome_browser_field_trials.cc       |  7 -------
+ 3 files changed, 5 insertions(+), 22 deletions(-)
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index d1682586580ea..7109d473934bb 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -72,12 +72,6 @@ by a child template that "extends" this file.
+     <uses-permission android:name="android.permission.CAPTURE_KEYBOARD" />
+     <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+-    {% set enable_screen_capture = enable_screen_capture|default(0) %}
+-    {% if enable_screen_capture == "true" %}
+-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+-    {% endif %}
+     <!-- TODO(crbug.com/40259231): Remove this tools:ignore attribute once it's no longer necessary. -->
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" tools:ignore="SystemPermissionTypo" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" tools:ignore="SystemPermissionTypo" />
+@@ -1249,12 +1243,9 @@ by a child template that "extends" this file.
+         <receiver android:name="org.chromium.chrome.browser.offlinepages.AutoFetchNotifier$InProgressCancelReceiver"
+             android:exported="false"/>
+ 
++        <!-- Built-In AI Browser: the service never runs in the foreground, see
++             `isBackgroundMediaCapturingEnabled()`. -->
+         <service android:name="org.chromium.chrome.browser.media.MediaCaptureNotificationService"
+-            {% if enable_screen_capture == "true" %}
+-            android:foregroundServiceType="camera|microphone|mediaProjection|mediaPlayback"
+-            {% else %}
+-            android:foregroundServiceType="camera|microphone"
+-            {% endif %}
+             android:exported="false"/>
+         <service android:name="org.chromium.chrome.browser.GracefulShutdownService"
+             android:foregroundServiceType="shortService|dataSync"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/media/MediaCaptureNotificationServiceImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/media/MediaCaptureNotificationServiceImpl.java
+index d9b836a78d33e..2e962a093d4f4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/media/MediaCaptureNotificationServiceImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/media/MediaCaptureNotificationServiceImpl.java
+@@ -46,8 +46,6 @@ import org.chromium.components.browser_ui.notifications.NotificationWrapperBuild
+ import org.chromium.components.browser_ui.notifications.PendingIntentProvider;
+ import org.chromium.components.webrtc.MediaCaptureNotificationUtil;
+ import org.chromium.components.webrtc.MediaCaptureNotificationUtil.MediaType;
+-import org.chromium.content_public.browser.ContentFeatureList;
+-import org.chromium.content_public.browser.ContentFeatureMap;
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.content_public.browser.media.capture.ScreenCapture;
+ import org.chromium.ui.base.WindowAndroid;
+@@ -683,7 +681,8 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
+     }
+ 
+     private static boolean isBackgroundMediaCapturingEnabled() {
+-        return ContentFeatureMap.isEnabled(
+-                ContentFeatureList.ANDROID_ENABLE_BACKGROUND_MEDIA_CAPTURING);
++        // Built-In AI Browser declares no camera, microphone, or media projection foreground
++        // service types, so the service must never call `startForeground()`.
++        return false;
+     }
+ }
+diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
+index 5b93ba4497932..fd3e0d4509245 100644
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -170,13 +170,6 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+   // complete.
+   feature_overrides.EnableFeature(chrome::android::kTabSharingToolbarAndroid);
+ 
+-  // Enable background media capturing on desktop devices.
+-  // TODO(crbug.com/426461170): Remove once we enable this feature for all form
+-  // factors. Currently we have no conclusion whether to enable this on mobile
+-  // phones yet.
+-  feature_overrides.EnableFeature(
+-      media::kAndroidEnableBackgroundMediaCapturing);
+-
+   // Enable WebRTC suspend on screen off for desktop devices.
+   // TODO(crbug.com/533876870): Remove once Android provides a dedicated API to
+   // notify WebRTC of system suspend or lid close events.
+-- 
+2.98.0.rc1.299.g237ac43ce3-goog
+

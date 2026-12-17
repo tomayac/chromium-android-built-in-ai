@@ -50,6 +50,9 @@ each:
 9. Serve `Translator` from the on-device language model, since Chrome's
    TranslateKit library has no Android build.
 10. Add the menu item to report AI content, which Google Play requires.
+11. Drop the camera, microphone, and media projection foreground service
+    types, which Chromium uses on desktop Android only and which Google Play
+    would otherwise ask to declare.
 
 Everything else looks and works as in Chromium.
 

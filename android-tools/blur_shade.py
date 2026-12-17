@@ -45,8 +45,18 @@ def sharp_rects(shade):
     while row is not None and not any(
         row.get('resource-id', '').endswith(i) for i in ROW_IDS):
       row = parents.get(row)
-    if row is not None:
-      rects.add(bounds(row))
+    if row is None:
+      # A list row, such as in the dialog of apps that run foreground
+      # services: the first ancestor that spans most of the screen's width.
+      row = node
+      while row is not None and row.tag == 'node':
+        x1, y1, x2, y2 = bounds(row)
+        if x2 - x1 >= 700:
+          break
+        row = parents.get(row)
+      if row is None or row.tag != 'node' or bounds(row)[3] - bounds(row)[1] > 400:
+        continue
+    rects.add(bounds(row))
   return sorted(rects)
 
 
@@ -71,11 +81,12 @@ def main():
                      'would only show other notifications.')
   print('Sharp:', rects)
 
-  # The shade starts to open 2 seconds before `shade_open` and has closed at
-  # `shade_closed`. Its contents only hold still in between.
-  blur_from = events['shade_open'] - 2.6
+  # The shade starts to open at `shade_expand`, scrolls to the browser's
+  # notification, holds still from `shade_open`, and has closed at
+  # `shade_closed`.
+  blur_from = events['shade_expand'] - 0.6
   blur_to = events['shade_closed'] + 0.6
-  sharp_from = events['shade_open'] + 0.2
+  sharp_from = events['shade_open'] + 0.4
   sharp_to = events['shade_closing'] - 0.2
   parts = ['[0:v]split=3[orig][full][src]',
            '[full]boxblur=luma_radius=40:luma_power=3,split=2[blur1][blur2]']
@@ -93,7 +104,7 @@ def main():
   parts.append(f'[m]trim=start={args.start},setpts=PTS-STARTPTS,'
                f'crop=iw:ih-{STATUS_BAR}:0:{STATUS_BAR},format=yuv420p[v]')
   subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', video,
-                  '-filter_complex', ';'.join(parts), '-map', '[v]', '-an',
+                  '-filter_complex', ';'.join(parts), '-map', '[v]', '-an', '-fps_mode', 'cfr', '-r', '30',
                   '-c:v', 'libx264', '-crf', '20', '-preset', 'slow',
                   '-movflags', '+faststart', args.out], check=True)
 

@@ -32,7 +32,7 @@ log() { echo "$1 $(since)" >>$UI/events.txt; }
 
 # Prints the center of the first element whose text is `$1` in `$2`.
 center() {
-  grep -o "text=\"$1\"[^>]*bounds=\"[^\"]*\"" "$2" | head -1 |
+  grep -o "\(text\|content-desc\)=\"$1\"[^>]*bounds=\"[^\"]*\"" "$2" | head -1 |
     sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]"/\1 \2 \3 \4/' |
     awk '{ if (NF == 4) printf "%d %d", ($1 + $3) / 2, ($2 + $4) / 2 }'
 }
@@ -95,7 +95,8 @@ svc power stayon true
 
 # `zen_mode` values: 0 off, 1 priority only, 2 total silence, 3 alarms only.
 ZEN=$(settings get global zen_mode)
-cmd notification set_dnd none
+# "Alarms only" silences notifications and still lets media play.
+cmd notification set_dnd alarms
 rm -f /sdcard/Download/gemma-4-E2B-it*
 input keyevent KEYCODE_WAKEUP
 input keyevent KEYCODE_HOME
@@ -118,23 +119,44 @@ log started
 sleep 2
 case $MODE in
   camera|screen) approve ;;
-  download) sleep 3 ;;
 esac
 sleep 5
 log running
 
+if [ $MODE = download ]; then
+  # Earlier downloads of the same file make Chromium ask whether to download
+  # it again.
+  tap_text 'Download' 6 && sleep 4
+fi
+
+
 # The app goes to the background, and the shade shows its notification.
 am start -a android.settings.DISPLAY_SETTINGS >/dev/null
 sleep 3
-cmd statusbar expand-notifications
-sleep 2
-log shade_open
-uiautomator dump $UI/shade.xml >/dev/null 2>&1
-sleep 6
-if [ $MODE = download ]; then
-  tap_text 'Cancel' 3 && sleep 2
+log shade_expand
+if [ $MODE = media ] || [ $MODE = download ]; then
+  # The media controls and the download progress sit at the top of the shade.
+  cmd statusbar expand-notifications
+  sleep 3
+else
+  # Other notifications can push the browser's below the fold, so this opens
+  # Android's list of apps that run foreground services, from the button in
+  # the Quick Settings footer.
+  cmd statusbar expand-settings
+  sleep 2
+  STEP=$((STEP + 1))
+  uiautomator dump $UI/$STEP.xml >/dev/null 2>&1
+  xy=$(grep -o 'content-desc="[0-9]* app[s]* [a-z]* active"[^>]*bounds="[^"]*"' $UI/$STEP.xml | head -1 |
+    sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]"/\1 \2 \3 \4/' |
+    awk '{ if (NF == 4) printf "%d %d", ($1 + $3) / 2, ($2 + $4) / 2 }')
+  [ -n "$xy" ] && input tap $xy || echo 'No active apps button'
+  sleep 3
 fi
+uiautomator dump $UI/shade.xml >/dev/null 2>&1
+log shade_open
+sleep 6
 log shade_closing
+[ $MODE = media ] || [ $MODE = download ] || input keyevent KEYCODE_BACK
 cmd statusbar collapse
 sleep 1
 log shade_closed
@@ -146,6 +168,7 @@ log end
 
 kill -INT $RECORDER
 wait $RECORDER
+dumpsys activity services $PACKAGE | grep -E 'ServiceRecord|isForeground' >$UI/services.txt
 am force-stop $PACKAGE
 settings put global stay_on_while_plugged_in $STAY
 case $ZEN in
