@@ -66,6 +66,7 @@ WEB_AI_DEMOS_URL = 'https://github.com/GoogleChromeLabs/web-ai-demos.git'
 PROMPTS_PATH = 'chrome/browser/ai/built_in_ai/task_prompts.h'
 
 STAGES = ['sync', 'patch', 'polyfills', 'build', 'upload']
+GITHUB_REPO = 'tomayac/chromium-android-built-in-ai'
 DASH = ('https://chromiumdash.appspot.com/fetch_releases'
         '?channel=Stable&platform=Android&num=10')
 
@@ -365,7 +366,9 @@ def upload(version, respin, internal_only=False):
   if run('git', 'diff', '--cached', '--quiet', cwd=REPO, check=False).returncode:
     run('git', 'commit', '-m', f'Catch up the patches with Chrome {version}',
         cwd=REPO)
-  run('git', 'push', cwd=REPO)
+  # By URL and branch, since the checkout's `main` may track no remote.
+  run('git', 'push', f'https://github.com/{GITHUB_REPO}.git', 'HEAD:main',
+      cwd=REPO)
 
   title = f'Built-In AI Browser {tag[1:]}'
   if run('gh', 'release', 'view', tag, cwd=REPO, check=False,

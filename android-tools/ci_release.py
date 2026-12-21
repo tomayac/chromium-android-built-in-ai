@@ -148,6 +148,11 @@ def release_play(chrome, bundle, account, track, tag=None):
   """
   state = recorded()
   submitted = state.get('play', {}).get('submitted')
+  # The app's first review covers the whole store listing, and cancelling it
+  # would start it over, so a waiting bundle never replaces it. The first
+  # commit that goes through, after Google approved the app, drops the flag.
+  if state.get('play', {}).get('firstReview'):
+    submitted = None
   status = play.publish(account, bundle, chrome, track, submitted)
   if track != 'production':
     return status
