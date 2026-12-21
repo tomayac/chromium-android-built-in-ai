@@ -1,7 +1,7 @@
-From 46eca614430977d4579e099db02f2c81ffa5cc41 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Thu, 10 Dec 2026 14:58:02 +0000
-Subject: [PATCH 3/6] [Android] Keep the browser running when an AICore backend
+Subject: [PATCH] [Android] Keep the browser running when an AICore backend
  fails
 
 OnDeviceModelBridge creates the AICore session and downloader backends
@@ -81,6 +81,3 @@ index cacc5e60fa602..679a50636e56d 100644
          }
          return new AiCoreModelDownloaderWrapper(backend);
      }
--- 
-2.56.1.987.g2ec0ab4260-goog
-

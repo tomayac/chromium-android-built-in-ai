@@ -1,8 +1,8 @@
-From 37194a7edfb85403a5fa2b53c7dc77ca91ecd8df Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Fri, 11 Dec 2026 16:27:43 +0000
-Subject: [PATCH 6/6] [Android] Run the built-in AI APIs on Gemma through
- LiteRT-LM where AICore is not available
+Subject: [PATCH] [Android] Run the built-in AI APIs on Gemma through LiteRT-LM
+ where AICore is not available
 
 Adds a second backend for the on-device model on Android. Where ML Kit
 reports AICore as available, downloadable, or downloading, sessions keep
@@ -1252,6 +1252,3 @@ index 0000000000000..d58d3f448835f
 +# LiteRT-LM converts messages and tool descriptions with Gson.
 +-keep class com.google.gson.** { *; }
 +-dontwarn com.google.gson.**
--- 
-2.56.1.987.g2ec0ab4260-goog
-

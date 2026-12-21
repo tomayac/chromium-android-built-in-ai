@@ -1,7 +1,7 @@
-From ccc95704b65acca86e873d80e4bb37a785932321 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Thu, 10 Dec 2026 14:58:05 +0000
-Subject: [PATCH 4/6] [Android] Expose the built-in AI APIs on Android
+Subject: [PATCH] [Android] Expose the built-in AI APIs on Android
 
 Marks the Prompt API, its multimodal input, Summarizer, Writer,
 Rewriter, and Proofreader stable on Android, where the browser binds
@@ -12,7 +12,7 @@ off until Android has backends for them.
  1 file changed, 6 insertions(+)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 78e3643215c4a..6327c8a885f91 100644
+index 670d5a14df6da..58cc713d44572 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -512,6 +512,7 @@
@@ -63,6 +63,3 @@ index 78e3643215c4a..6327c8a885f91 100644
          "default": "",
        },
        origin_trial_feature_name: "AIWriterAPI",
--- 
-2.56.1.987.g2ec0ab4260-goog
-

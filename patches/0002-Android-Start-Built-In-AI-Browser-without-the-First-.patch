@@ -1,7 +1,7 @@
-From de197841e3e678d9d4029e7d77090a0d249534c6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Thu, 10 Dec 2026 11:57:03 +0000
-Subject: [PATCH 2/6] [Android] Start Built-In AI Browser without the First Run
+Subject: [PATCH] [Android] Start Built-In AI Browser without the First Run
  Experience
 
 The First Run Experience offers Google sign-in and says that the app
@@ -70,6 +70,3 @@ index 5da132aa3749f..5afd0f3cd497a 100644
                  || (DeviceInfo.isRetailDemoMode() && !DeviceInfo.isDesktop())
                  || ApiCompatibilityUtils.isRunningInUserTestHarness()) {
              return false;
--- 
-2.56.1.987.g2ec0ab4260-goog
-

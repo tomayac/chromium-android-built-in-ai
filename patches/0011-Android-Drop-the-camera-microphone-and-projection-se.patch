@@ -1,4 +1,4 @@
-From 8df4bafbfddbf2381a7bde8bec452b9943a42e4b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Thu, 17 Dec 2026 09:32:35 +0000
 Subject: [PATCH] [Android] Drop the camera, microphone, and projection service
@@ -93,6 +93,3 @@ index 5b93ba4497932..fd3e0d4509245 100644
    // Enable WebRTC suspend on screen off for desktop devices.
    // TODO(crbug.com/533876870): Remove once Android provides a dedicated API to
    // notify WebRTC of system suspend or lid close events.
--- 
-2.98.0.rc1.299.g237ac43ce3-goog
-

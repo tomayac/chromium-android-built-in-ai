@@ -1,7 +1,7 @@
-From 8f420a20ee49daca0a718cceb64060cf6d317dcd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Fri, 11 Dec 2026 09:07:34 +0000
-Subject: [PATCH 5/6] [Android] Add built-in configs for the Prompt, Writer,
+Subject: [PATCH] [Android] Add built-in configs for the Prompt, Writer,
  Rewriter, and Proofreader APIs
 
 Android has no model component to deliver execution configs, so only Summarizer had one. Add built-in configs for the Prompt API, the Writer and Rewriter APIs, and the Proofreader API, register them in AndroidManifest, add routing configs for the Prompt and writing assistance APIs, and route writing assistance and proofreading to the AICore Prompt feature.
@@ -552,6 +552,3 @@ index 0000000000000..0cf1cecdfdfe7
 +}  // namespace optimization_guide
 +
 +#endif  // COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_CONFIGS_TASK_API_SOLUTION_CONFIGS_H_
--- 
-2.56.1.987.g2ec0ab4260-goog
-

@@ -1,7 +1,7 @@
-From ba1e245df4bc7b0a68d6919840a3bfcd7cd0feea Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Tue, 15 Dec 2026 11:38:02 +0000
-Subject: [PATCH 7/9] [Android] Bundle the language detection model from the
+Subject: [PATCH] [Android] Bundle the language detection model from the
  checkout
 
 Blink's LanguageDetector is stable on Android, but its model comes from
@@ -163,6 +163,3 @@ index 20523ac5145e9..3737409a21d8e 100644
    }
    return nullptr;
  }
--- 
-2.56.1.987.g2ec0ab4260-goog
-

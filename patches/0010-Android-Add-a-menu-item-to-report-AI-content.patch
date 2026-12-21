@@ -1,4 +1,4 @@
-From 4647b3345b386e98a3c4057a05240acfb1c0db8e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Tue, 15 Dec 2026 13:34:20 +0000
 Subject: [PATCH] [Android] Add a menu item to report AI content
@@ -149,6 +149,3 @@ index 81a957f93d4f9..11393f9f72464 100644
        <message name="IDS_MENU_SETTINGS_ACCOUNT_ERROR" desc="Accessibility string for settings menu item with a badge on the icon in case of sync/identity error.">
          Settings, Google Account error
        </message>
--- 
-2.56.1.987.g2ec0ab4260-goog
-

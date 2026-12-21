@@ -1,7 +1,7 @@
-From 93da2b0413983614c70a1b71ec2536b2833dc975 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thomas Steiner <tomac@chromium.org>
 Date: Tue, 15 Dec 2026 11:38:07 +0000
-Subject: [PATCH 8/9] [Android] Expose SemanticEmbedder on Android
+Subject: [PATCH] [Android] Expose SemanticEmbedder on Android
 
 Marks AIEmbeddingsAPI stable on Android. Everything behind it already
 builds there: AIManager's SemanticEmbedder path, the AI Embeddings
@@ -13,7 +13,7 @@ in desktop Chrome's embedding space.
  1 file changed, 1 insertion(+)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 6327c8a885f91..9b33a4ee97843 100644
+index 58cc713d44572..3b1a768331194 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -378,6 +378,7 @@
@@ -24,6 +24,3 @@ index 6327c8a885f91..9b33a4ee97843 100644
          "default": "",
        },
        origin_trial_feature_name: "AISemanticEmbedderAPI",
--- 
-2.56.1.987.g2ec0ab4260-goog
-
