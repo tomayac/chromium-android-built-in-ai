@@ -4,5 +4,9 @@
     "chrome": "160.0.8195.35",
     "submitted": "2026-12-17T11:29:31+00:00",
     "firstReview": true
+  },
+  "playPending": {
+    "chrome": "160.0.8195.60",
+    "tag": "v160.0.8195.60"
   }
 }
