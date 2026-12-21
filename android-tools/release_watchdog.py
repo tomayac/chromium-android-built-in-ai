@@ -34,7 +34,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = 'tomayac/chromium-android-built-in-ai'
 OWNER = 'tomayac'
 DASH = ('https://chromiumdash.appspot.com/fetch_releases'
-        '?channel=Stable&platform=Android&num=1')
+        '?channel=Stable&platform=Android&num=10')
 # The Cloudtop's run starts Mondays at 09:00 UTC, and a build and release take
 # a few hours.
 RUN_WEEKDAY = 0
@@ -95,7 +95,9 @@ def main():
     return
 
   with urllib.request.urlopen(DASH, timeout=30) as response:
-    stable = json.load(response)[0]
+    # Releases come by date, and a respin of the previous milestone can come
+    # out after the new one, so this takes the highest version.
+    stable = max(json.load(response), key=lambda r: version_key(r['version']))
   version = stable['version']
   published = datetime.datetime.fromtimestamp(stable['time'] / 1000,
                                               datetime.timezone.utc)

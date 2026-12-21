@@ -67,7 +67,7 @@ PROMPTS_PATH = 'chrome/browser/ai/built_in_ai/task_prompts.h'
 
 STAGES = ['sync', 'patch', 'polyfills', 'build', 'upload']
 DASH = ('https://chromiumdash.appspot.com/fetch_releases'
-        '?channel=Stable&platform=Android&num=1')
+        '?channel=Stable&platform=Android&num=10')
 
 os.environ['PATH'] = os.pathsep.join([
     os.environ.get('DEPOT_TOOLS', os.path.join(HOME, 'depot_tools')),
@@ -113,8 +113,10 @@ def git(*args, cwd=RELEASE_SRC, check=True):
 
 
 def newest_chrome():
+  # Chromium Dash lists releases by date, and a respin of the previous
+  # milestone can come out after the new one, so this takes the highest.
   with urllib.request.urlopen(DASH, timeout=30) as response:
-    return json.load(response)[0]['version']
+    return max((r['version'] for r in json.load(response)), key=version_key)
 
 
 def version_key(version):
@@ -215,6 +217,14 @@ def sync(version):
     sys.exit('The release checkout is in the middle of `git am`. Finish it with '
              '`git am --continue` or drop it with `git am --abort`, then run '
              'this again.')
+  # Edits in the checkout, which formatters and builds leave behind, would
+  # block the checkout. A named stash keeps them for later.
+  if git('status', '--porcelain', '--untracked-files=no').stdout.strip():
+    name = (f'catch_up.py: edits found before Chrome {version}, '
+            f'{time.strftime("%Y-%m-%d %H:%M")}')
+    git('stash', 'push', '-m', name)
+    print(f'Stashed the edits in the release checkout as "{name}". '
+          '`git stash list` there shows it.', flush=True)
   git('checkout', '-B', branch_name(version), tag)
   run('gclient', 'sync', '-D', '--force', '--reset', cwd=RELEASE_ROOT)
   share_objects()

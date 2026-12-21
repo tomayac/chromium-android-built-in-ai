@@ -76,16 +76,14 @@ if (( code && !scheduled )); then
   echo "Stopped with exit code $code. This run was started by hand, so it opens no issue."
 elif (( code )); then
   hints=$(release_hints "$LOG")
-  body=$(cat <<EOF
-@tomayac The weekly release on your Cloudtop stopped with exit code $code.
+  if [[ -n $hints ]]; then
+    advice="Once fixed, run it again:
 
-The end of \`$LOG\`:
-
-\`\`\`
-$(tail -40 "$LOG")
-\`\`\`
-$hints
-If a patch no longer applies, resolve the conflict in the release checkout, run \`git am --continue\` there, and then:
+\`\`\`sh
+$COMMAND
+\`\`\`"
+  else
+    advice="If a patch no longer applies, resolve the conflict in the release checkout, run \`git am --continue\` there, and then:
 
 \`\`\`sh
 $COMMAND --from patch
@@ -95,7 +93,19 @@ Otherwise, once fixed, run it again from the start:
 
 \`\`\`sh
 $COMMAND
+\`\`\`"
+  fi
+  body=$(cat <<EOF
+@tomayac The weekly release on your Cloudtop stopped with exit code $code.
+
+The end of \`$LOG\`:
+
 \`\`\`
+$(tail -40 "$LOG")
+\`\`\`
+$hints
+
+$advice
 
 This issue closes itself once the release is out.
 EOF
